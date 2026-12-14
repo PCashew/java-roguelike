@@ -1,0 +1,57 @@
+package com.roguelike.core.strategy;
+
+import com.roguelike.core.common.ElementType;
+import com.roguelike.core.common.SynergyType;
+import com.roguelike.core.weapon.WeaponKind;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiFunction;
+
+/** 每局一份。只保存已获取和待保底，刻印由 C 提供，激活状态按实际槽位判断。 */
+final class SynergyState {
+    private final BiFunction<WeaponKind, Integer, ElementType> inscription;
+    private final Set<SynergyType> owned = EnumSet.noneOf(SynergyType.class);
+    private final EnumMap<WeaponKind, SynergyType> pending = new EnumMap<>(WeaponKind.class);
+
+    SynergyState(BiFunction<WeaponKind, Integer, ElementType> inscription) {
+        this.inscription = Objects.requireNonNull(inscription, "inscription");
+        for (WeaponKind kind : WeaponKind.values()) {
+            sync(kind);
+        }
+    }
+
+    private SynergyType readPair(WeaponKind kind) {
+        Objects.requireNonNull(kind, "kind");
+        return SynergyType.resolve(inscription.apply(kind, 0), inscription.apply(kind, 1));
+    }
+
+    void sync(WeaponKind kind) {
+        SynergyType pair = readPair(kind);
+        if (pair == null || owned.contains(pair)) {
+            pending.remove(kind);
+        } else {
+            pending.put(kind, pair);
+        }
+    }
+
+    Set<SynergyType> owned() {
+        return Set.copyOf(owned);
+    }
+
+    SynergyType pending(WeaponKind kind) {
+        return pending.get(Objects.requireNonNull(kind, "kind"));
+    }
+
+    SynergyType active(WeaponKind kind) {
+        SynergyType pair = readPair(kind);
+        return owned.contains(pair) ? pair : null;
+    }
+
+    void acquire(SynergyType pair) {
+        if (owned.add(pair)) {
+            pending.values().removeIf(value -> value == pair);
+        }
+    }
+}
