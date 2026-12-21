@@ -8,6 +8,7 @@ import com.roguelike.core.dungeon.DungeonRuntime;
 import com.roguelike.core.dungeon.RoomRef;
 import com.roguelike.core.dungeon.RoomState;
 import com.roguelike.core.dungeon.StrategyCard;
+import com.roguelike.core.shop.MerchantCatalog.StrategySale;
 import com.roguelike.core.weapon.WeaponKind;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -256,6 +257,32 @@ public final class StrategyOfferGenerator {
         return null;
     }
 
+    /** 购买前固定效果目标。只接受同一目录的普通通用或属性策略。 */
+    public StrategyApplication merchantSelection(StrategyCard card) {
+        checkRollbackState();
+        if (selecting || !generatingRewards.isEmpty() || card == null || catalog.getById(card.id()) != card
+            || card.synergyType() != null || (card.category() != StrategyCategory.UNIVERSAL
+            && card.category() != StrategyCategory.ATTRIBUTE)) return null;
+        WeaponKind kind = currentWeapon.get();
+        if (kind == null || !card.supports(kind)) return null;
+        return new StrategyApplication(card, card.effectScope() == EffectScope.WEAPON ? kind : null);
+    }
+
+    /** 由行商在 A 的扣费回调内调用，复用原批次及回滚，不占用任何候选。 */
+    public ActionResult submitMerchantStrategy(StrategySale sale) {
+        checkRollbackState();
+        StrategyApplication selection = sale.take();
+        if (selection == null || selecting || !generatingRewards.isEmpty()) {
+            return new ActionResult(false, "Unavailable merchant selection");
+        }
+        selecting = true;
+        try {
+            return submit(null, List.of(selection));
+        } finally {
+            selecting = false;
+        }
+    }
+
     private ActionResult submit(StrategyOffer offer, List<StrategyApplication> chosen) {
         List<PreparedStrategyBatch> batches = new ArrayList<>(2);
         SynergyState before = new SynergyState(synergies);
@@ -263,9 +290,11 @@ public final class StrategyOfferGenerator {
         try {
             result = chosen.isEmpty() ? new ActionResult(true, "") : prepareAndApply(chosen, batches);
             if (result.success()) {
-                selections.put(offer.offerId(), chosen);
-                offers.put(offer.rewardId(), new StrategyOffer(offer.offerId(), offer.rewardId(), offer.source(),
-                    offer.targetWeapon(), offer.cards(), OfferStatus.COMPLETED, offer.guaranteedSynergy()));
+                if (offer != null) {
+                    selections.put(offer.offerId(), chosen);
+                    offers.put(offer.rewardId(), new StrategyOffer(offer.offerId(), offer.rewardId(), offer.source(),
+                        offer.targetWeapon(), offer.cards(), OfferStatus.COMPLETED, offer.guaranteedSynergy()));
+                }
                 for (StrategyApplication application : chosen) {
                     SynergyType pair = application.card().synergyType();
                     if (pair != null) {
@@ -282,8 +311,10 @@ public final class StrategyOfferGenerator {
             }
         } catch (RuntimeException | Error failure) {
             // 同步或刷新抛异常时，D 的已完成标记和联动记录也必须恢复。
-            offers.put(offer.rewardId(), offer);
-            selections.remove(offer.offerId());
+            if (offer != null) {
+                offers.put(offer.rewardId(), offer);
+                selections.remove(offer.offerId());
+            }
             synergies = before;
             rollback(batches, failure);
             throw failure;

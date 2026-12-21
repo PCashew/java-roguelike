@@ -1,0 +1,6 @@
+package com.roguelike.core.shop;
+
+public enum PurchaseState {
+    SUCCESS, INSUFFICIENT_GOLD, PROMPT_PROVOKE_BOSS, AWAITING_CONFIRMATION,
+    SHOP_CLOSED, INVALID_ITEM, UNAVAILABLE
+}

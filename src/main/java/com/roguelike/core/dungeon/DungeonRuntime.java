@@ -12,8 +12,22 @@ public final class DungeonRuntime {
     private final DungeonMap map;
     private final Map<RoomRef, RoomState> states = new LinkedHashMap<>();
     private RoomRef current = new RoomRef(1, 1);
+    private long roomVisitId;
     private boolean actCompleted;
     private boolean grantingReward;
+    private String merchantBattle;
+    private BooleanSupplier merchantReady;
+    private BooleanSupplier shopsClosed;
+    private BooleanSupplier merchantFinishing;
+    private BooleanSupplier merchantStarting;
+
+    /** 仅装配行商时启用业务校验，独立地图仍按房型和事件顺序运行。 */
+    public void bindMerchant(BooleanSupplier closed, BooleanSupplier finishing, BooleanSupplier starting) {
+        if (shopsClosed != null) throw new IllegalStateException("Merchant already connected");
+        shopsClosed = Objects.requireNonNull(closed);
+        merchantFinishing = Objects.requireNonNull(finishing);
+        merchantStarting = Objects.requireNonNull(starting);
+    }
 
     public DungeonRuntime(DungeonMap map) {
         this.map = Objects.requireNonNull(map, "map");
@@ -32,6 +46,11 @@ public final class DungeonRuntime {
         return current;
     }
 
+    /** 本大层首次进房为 1，实际换房或传送成功时递增，包括返回已探索房间。 */
+    public long getRoomVisitId() {
+        return roomVisitId;
+    }
+
     public RoomState getState(RoomRef room) {
         Objects.requireNonNull(room, "room");
         return states.get(room);
@@ -42,7 +61,7 @@ public final class DungeonRuntime {
     }
 
     public boolean isDoorsLocked() {
-        return isCombat(getCurrentRoom().type()) && !getState(current).completed();
+        return merchantBattle != null || (isCombat(getCurrentRoom().type()) && !getState(current).completed());
     }
 
     public ActionResult enterRoom(RoomRef target) {
@@ -93,6 +112,10 @@ public final class DungeonRuntime {
             return failure("Event does not match the active room");
         }
         RoomState state = getState(room);
+        if (shopsClosed != null && getCurrentRoom().type() == RoomType.SHOP
+            && (eventType == RoomEventType.EMPTY_SHOP) != shopsClosed.getAsBoolean()) {
+            return failure("Merchant state does not match event");
+        }
         if (state.completed()) {
             return success(); // 已完成房间保持完成，不因再次打开界面回到未完成状态。
         }
@@ -109,12 +132,52 @@ public final class DungeonRuntime {
         if (!canUpdateCurrent(room) || !matchesEvent(getCurrentRoom().type(), eventType)) {
             return failure("Event does not match the active room");
         }
+        if (getCurrentRoom().type() == RoomType.SHOP && merchantFinishing != null
+            && !merchantFinishing.getAsBoolean()) return failure("Finish through merchant service");
+        return completeEvent(room, eventType);
+    }
+
+    private ActionResult completeEvent(RoomRef room, RoomEventType eventType) {
         RoomState state = getState(room);
         if (state.completed() || !state.eventOpened() || state.eventType() != eventType) {
             return failure("Event not opened, mismatched, or already completed");
         }
         states.put(room, new RoomState(true, true, state.rewardGranted(), true, true, eventType));
         return success();
+    }
+
+    /** 仅 SHOP 的临时战斗。启动回调期间也禁止切房，启动失败恢复原门状态。 */
+    public boolean startMerchantBattle(RoomRef room, String encounterId, BooleanSupplier start,
+                                       BooleanSupplier ready) {
+        if (encounterId == null || encounterId.isBlank() || !canUpdateCurrent(room)
+            || getCurrentRoom().type() != RoomType.SHOP || getState(room).eventType() != RoomEventType.SHOP) {
+            return false;
+        }
+        if (merchantStarting != null && !merchantStarting.getAsBoolean()) return false;
+        merchantReady = Objects.requireNonNull(ready);
+        merchantBattle = encounterId;
+        boolean started = false;
+        try {
+            started = start.getAsBoolean();
+            return started;
+        } finally {
+            if (!started) {
+                merchantBattle = null;
+                merchantReady = null;
+            }
+        }
+    }
+
+    /** 行商服务核实死亡及清场通知后调用。只结束事件，不走普通战斗奖励。 */
+    public ActionResult finishMerchantBattle(RoomRef room, String encounterId) {
+        if (merchantBattle == null || !merchantBattle.equals(encounterId) || !current.equals(room)
+            || !merchantReady.getAsBoolean()) {
+            return failure("Not the current merchant battle");
+        }
+        merchantBattle = null;
+        merchantReady = null;
+        if (getState(room).completed()) return success();
+        return completeEvent(room, RoomEventType.SHOP);
     }
 
     public boolean isPortalOpen() {
@@ -139,7 +202,7 @@ public final class DungeonRuntime {
     public ActionResult claimRoomReward(RoomRef room, BooleanSupplier grantAction) {
         Objects.requireNonNull(room, "room");
         Objects.requireNonNull(grantAction, "grantAction");
-        if (grantingReward || !room.equals(current)) {
+        if (grantingReward || merchantBattle != null || !room.equals(current)) {
             return failure("Not the current room or reward operation already in progress");
         }
         RoomState state = getState(room);
@@ -160,10 +223,11 @@ public final class DungeonRuntime {
     }
 
     private boolean canUpdateCurrent(RoomRef room) {
-        return !actCompleted && !grantingReward && current.equals(room);
+        return !actCompleted && !grantingReward && merchantBattle == null && current.equals(room);
     }
 
     private void visit(RoomRef room) {
+        roomVisitId++;
         RoomState state = getState(room);
         if (!state.visited()) {
             states.put(room, new RoomState(true, state.completed(), state.rewardGranted(),

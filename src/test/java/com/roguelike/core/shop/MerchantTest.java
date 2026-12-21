@@ -1,0 +1,666 @@
+package com.roguelike.core.shop;
+
+import static com.roguelike.core.shop.PurchaseState.*;
+import static com.roguelike.core.weapon.WeaponKind.SWORD;
+
+import com.roguelike.core.common.ActionResult;
+import com.roguelike.core.common.ElementType;
+import com.roguelike.core.common.RoomType;
+import com.roguelike.core.common.SynergyType;
+import com.roguelike.core.dungeon.DungeonGenerator;
+import com.roguelike.core.dungeon.DungeonMap;
+import com.roguelike.core.dungeon.DungeonRuntime;
+import com.roguelike.core.dungeon.RoomEventType;
+import com.roguelike.core.dungeon.RoomGraph;
+import com.roguelike.core.dungeon.RoomRef;
+import com.roguelike.core.dungeon.StrategyCard;
+import com.roguelike.core.shop.MerchantCatalog.Item;
+import com.roguelike.core.shop.MerchantCatalog.Kind;
+import com.roguelike.core.strategy.EffectOwner;
+import com.roguelike.core.strategy.EffectScope;
+import com.roguelike.core.strategy.PreparedStrategyBatch;
+import com.roguelike.core.strategy.StrategyApplication;
+import com.roguelike.core.strategy.StrategyCatalog;
+import com.roguelike.core.strategy.StrategyCategory;
+import com.roguelike.core.strategy.StrategyOffer;
+import com.roguelike.core.strategy.StrategyOfferGenerator;
+import com.roguelike.core.strategy.StrategyPreparation;
+import com.roguelike.core.weapon.UpgradePreview;
+import com.roguelike.core.weapon.UpgradeRequest;
+import com.roguelike.core.weapon.WeaponKind;
+import com.roguelike.core.weapon.WeaponPanel;
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.function.BooleanSupplier;
+
+/** 仅测试使用的商品和 A/B/C 替身。走真实的地图、策略及行商入口。 */
+public final class MerchantTest implements ShopAndSmithService.GoldAccount,
+    ShopAndSmithService.MerchantResources, ShopAndSmithService.WeaponUpgrades, MerchantEncounter.World {
+    private static final RoomRef ELITE = new RoomRef(1, 2);
+    private static final RoomRef SHOP = new RoomRef(1, 3);
+    private static final RoomRef FINAL = new RoomRef(1, 6);
+    private static int checks;
+    private final DungeonRuntime dungeon;
+    private final StrategyOfferGenerator strategies;
+    private final IShopAndSmithService shop;
+    private final StrategyCatalog cards;
+    private final List<String> effects = new ArrayList<>();
+    private final List<String> calls = new ArrayList<>();
+    private int gold = 10;
+    private int debits;
+    private int refreshes;
+    private BigDecimal hp = BigDecimal.ZERO;
+    private BigDecimal mana = BigDecimal.ZERO;
+    private BooleanSupplier savedAction;
+    private Runnable beforeSpend = () -> {};
+    private Runnable afterSpend = () -> {};
+    private Runnable onHeal = () -> {};
+    private Runnable onApply = () -> {};
+    private boolean repeat;
+    private boolean rejectC;
+    private boolean failRefresh;
+    private StrategyOffer eliteOffer;
+    private boolean failWeapon;
+    private boolean spawnOk = true;
+    private int spawns;
+    private int spawnedGroups;
+    private MerchantDropBundle sent;
+    private Runnable duringSpawn = () -> {};
+    private boolean startOk = true;
+    private int starts;
+    private String fightId;
+    private Runnable duringStart = () -> {};
+
+    public static void main(String[] args) throws Exception {
+        List<RoomGraph> layouts = new ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            layouts.add(RoomGraph.load(Path.of(args[0], "src/test/resources/dungeon/preview/stage-" + i + ".properties")));
+        }
+        DungeonMap map = testMap(layouts);
+        new MerchantTest(map).testCatalog();
+        new MerchantTest(map).testPotions();
+        new MerchantTest(map).testStrategies();
+        new MerchantTest(map).testPaymentGuards();
+        new MerchantTest(map).testPendingDrops();
+        new MerchantTest(map).testSpawnException();
+        new MerchantTest(map).testLostResponse();
+        new MerchantTest(map).testPromptGuard();
+        new MerchantTest(map).testEmptyGuard();
+        new MerchantTest(map).testPaymentGuard();
+        new MerchantTest(map).testClearGuard();
+        new MerchantTest(map).testHiddenReplay();
+        new MerchantTest(map).testPromptReplay();
+        new MerchantTest(map).testNestedReplay();
+        new MerchantTest(map).testUnknown();
+        new MerchantTest(map).testBalanceAtPayment();
+        new MerchantTest(map).testRestoreException();
+        new MerchantTest(map).testStrategyUncertain();
+        new MerchantTest(map).testStrategyReentry();
+        new MerchantTest(map).testCounter();
+        new MerchantTest(map).testVisit();
+        new MerchantTest(map).testFight();
+        new MerchantTest(map).testPortalLock();
+        new MerchantTest(map).testDeathAndEmptyShop();
+        new MerchantTest(map).testFinalRecovery();
+        new MerchantTest(map).testUnfinishedFinal();
+        new MerchantTest(map).testFailedStartException();
+        new MerchantTest(map).testDropRetryAndOrb();
+        new MerchantTest(map).testRunIsolation(map);
+        System.out.println("PASS: merchant, " + checks + " checks.");
+    }
+
+    private static DungeonMap testMap(List<RoomGraph> layouts) {
+        DungeonGenerator generator = new DungeonGenerator();
+        for (int seed = 0; seed < 10000; seed++) {
+            DungeonMap map = generator.generate(layouts, new Random(seed));
+            if (map.getRoom(1, 2).type() == RoomType.ELITE && map.getRoom(1, 3).type() == RoomType.SHOP
+                && map.getRoom(1, 6).type() == RoomType.SHOP) return map;
+        }
+        throw new AssertionError("No fixture");
+    }
+
+    private MerchantTest(DungeonMap map) {
+        dungeon = new DungeonRuntime(map);
+        List<StrategyCard> definitions = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) {
+            definitions.add(card("u" + i, StrategyCategory.UNIVERSAL));
+            definitions.add(card("m" + i, StrategyCategory.MERCHANT_ONLY));
+        }
+        definitions.add(card("fire", StrategyCategory.ATTRIBUTE));
+        definitions.add(card("pair", StrategyCategory.ATTRIBUTE));
+        definitions.add(card("challenge", StrategyCategory.CHALLENGE));
+        definitions.add(card("weapon", StrategyCategory.WEAPON));
+        cards = new StrategyCatalog(definitions, List.of("u1", "u2", "u3", "u4", "u5"),
+            List.of("m3", "m1", "m4", "m5", "m2"));
+        MerchantEncounter encounter = new MerchantEncounter(dungeon, this, 123);
+        strategies = new StrategyOfferGenerator(cards, dungeon, () -> {
+            if (failWeapon) throw new IllegalStateException("Weapon unavailable");
+            return SWORD;
+        }, encounter::canPickUpOrb, new Random(12),
+            (kind, slot) -> slot == 0 ? ElementType.POISON : ElementType.FIRE,
+            list -> prepare(EffectOwner.B, list), list -> prepare(EffectOwner.C, list), () -> {
+                if (failRefresh) throw new IllegalStateException("refresh");
+                refreshes++;
+            });
+        MerchantCatalog items = new MerchantCatalog(cards, List.of(
+            new Item("red", 6, Kind.HP, new BigDecimal("2.35"), null),
+            new Item("blue", 4, Kind.MANA, new BigDecimal("1.25"), null),
+            new Item("common", 5, Kind.STRATEGY, null, "u1"),
+            new Item("attribute", 5, Kind.STRATEGY, null, "fire")));
+        shop = new ShopAndSmithService(dungeon, new UpgradeCatalog(List.of()), this, this,
+            () -> {}, items, this, strategies, encounter);
+    }
+
+    private StrategyCard card(String id, StrategyCategory type) {
+        boolean weapon = id.equals("u1") || type == StrategyCategory.WEAPON;
+        return new StrategyCard(id, id, type, 1, "TEST", id.equals("fire") ? ElementType.FIRE : null,
+            id.equals("pair") ? SynergyType.POISON_FIRE : null, null,
+            weapon ? EffectOwner.C : EffectOwner.B, weapon ? EffectScope.WEAPON : EffectScope.PLAYER);
+    }
+
+    private void enterShop() {
+        check(dungeon.onRoomCleared(dungeon.getCurrentRoomRef()).success(), "Entry");
+        check(dungeon.enterRoom(ELITE).success() && dungeon.onRoomCleared(ELITE).success(), "Elite");
+        check(dungeon.claimRoomReward(ELITE, () -> true).success(), "Elite reward");
+        eliteOffer = strategies.drawPentagramFive(strategies.registerCurrentEliteReward());
+        check(dungeon.enterRoom(SHOP).success() && shop.openMerchant(SHOP).success(), "Open shop");
+    }
+
+    private PurchaseState buy(String id) {
+        return shop.tryBuyMerchantItem(id);
+    }
+
+    private void testCatalog() {
+        for (String id : List.of("weapon", "pair", "challenge", "m1", "missing")) {
+            try {
+                new MerchantCatalog(cards, List.of(new Item("bad", 1, Kind.STRATEGY, null, id)));
+                throw new AssertionError("Illegal sale " + id);
+            } catch (IllegalArgumentException expected) {
+                check(expected.getMessage().contains(id), "Wrong validation");
+            }
+        }
+        check(!shop.openMerchant(SHOP).success() && buy("red") == UNAVAILABLE, "Wrong room");
+        enterShop();
+        check(buy(null) == INVALID_ITEM && buy("missing") == INVALID_ITEM, "Unknown item");
+        check(!dungeon.getState(SHOP).completed() && shop.finishMerchant().success(), "No-purchase exit");
+        check(gold == 10 && debits == 0, "Charged invalid sale");
+    }
+
+    private void testPotions() {
+        enterShop();
+        check(shop.tryBuyMerchantItem("red", "click1") == SUCCESS, "Red");
+        check(shop.tryBuyMerchantItem("red", "click1") == SUCCESS && debits == 1, "Duplicate");
+        check(shop.tryBuyMerchantItem("blue", "click1") == UNAVAILABLE, "Conflicting request");
+        check(buy("blue") == SUCCESS && gold == 0 && debits == 2, "Exact payment");
+        check(buy("blue") == INSUFFICIENT_GOLD && debits == 2, "Insufficient");
+        check(hp.equals(new BigDecimal("2.35")) && mana.equals(new BigDecimal("1.25")), "Potion amount");
+    }
+
+    private void testStrategies() {
+        enterShop();
+        rejectC = true;
+        check(buy("attribute") == UNAVAILABLE && effects.isEmpty() && gold == 10, "Partial effect");
+        check(calls.equals(List.of("B", "C", "undoC", "undoB")), "Rollback order");
+        rejectC = false;
+        failRefresh = true;
+        throwsState(() -> buy("common"));
+        check(gold == 10 && effects.isEmpty(), "Refresh leaked effect");
+        failRefresh = false;
+        check(buy("attribute") == SUCCESS && buy("common") == SUCCESS, "Strategy purchase");
+        check(effects.equals(List.of("fire", "u1")) && gold == 0 && refreshes == 2, "Wrong effects");
+        check(strategies.drawPentagramFive(eliteOffer.rewardId()) == eliteOffer, "Lost elite offer");
+        check(strategies.getPendingSynergy(SWORD) == SynergyType.POISON_FIRE
+            && strategies.getOwnedSynergies().isEmpty(), "Changed pity");
+    }
+
+    private void testPaymentGuards() {
+        enterShop();
+        repeat = true;
+        onHeal = () -> {
+            check(buy("blue") == UNAVAILABLE && !shop.finishMerchant().success(), "Nested purchase");
+            shop.closeMerchant();
+        };
+        check(buy("red") == SUCCESS && debits == 1 && shop.getMerchantStatus().visible(), "Outer payment");
+        check(!savedAction.getAsBoolean() && mana.signum() == 0, "Delayed callback");
+        check(shop.finishMerchant().success() && shop.openMerchant(SHOP).success(), "Reopen");
+        beforeSpend = this::roundTrip;
+        check(buy("blue") == UNAVAILABLE && debits == 1, "Stale credential");
+    }
+
+    private void roundTrip() {
+        check(dungeon.enterRoom(ELITE).success() && dungeon.enterRoom(SHOP).success(), "Round trip");
+    }
+
+    private void testPendingDrops() {
+        enterCompletedFinal();
+        prompt();
+        check(shop.triggerMerchantBossFight().success(), "Start");
+        spawnOk = false;
+        MerchantDropBundle first = shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(!shop.onMerchantBattleCleared(fightId).success() && !dungeon.useFinalPortal(FINAL).success(),
+            "Crossed before drops");
+        check(!shop.retryMerchantDrops(fightId) && dungeon.isDoorsLocked(), "Failed retry unlocked");
+        spawnOk = true;
+        check(shop.retryMerchantDrops(fightId) && first == sent && dungeon.isPortalOpen(), "Lost clearance");
+        check(dungeon.useFinalPortal(FINAL).success(), "Portal stuck");
+        check(shop.retryMerchantDrops(fightId) && spawns == 3 && spawnedGroups == 1, "Respawn after transition");
+    }
+
+    private void testSpawnException() {
+        fight();
+        spawnOk = false;
+        duringSpawn = () -> { throw new IllegalStateException("spawn failed"); };
+        throwsState(() -> shop.onMerchantBossDefeated(fightId, SNAPSHOT));
+        MerchantDropBundle first = sent;
+        check(spawnedGroups == 0 && dungeon.isDoorsLocked(), "Failed spawn released gate");
+        duringSpawn = () -> {};
+        spawnOk = true;
+        check(shop.retryMerchantDrops(fightId) && sent == first && dungeon.isDoorsLocked(), "Retry without clearance");
+        check(shop.onMerchantBattleCleared(fightId).success() && !dungeon.isDoorsLocked(), "Clear after retry");
+    }
+
+    private void testLostResponse() {
+        fight();
+        duringSpawn = () -> { throw new IllegalStateException("lost"); };
+        throwsState(() -> shop.onMerchantBossDefeated(fightId, SNAPSHOT));
+        check(!shop.onMerchantBattleCleared(fightId).success() && dungeon.isDoorsLocked(), "Lost response unlocked");
+        duringSpawn = () -> {};
+        check(shop.retryMerchantDrops(fightId) && spawnedGroups == 1 && dungeon.getState(SHOP).completed(),
+            "Lost pending clearance");
+    }
+
+    private void testPromptGuard() {
+        enterShop();
+        prompt();
+        check(!dungeon.onRoomEventCompleted(SHOP, RoomEventType.SHOP).success(), "Map bypassed prompt");
+        check(shop.openMerchant(SHOP).success() && buy("red") == AWAITING_CONFIRMATION && count() == 5, "Sixth failure");
+        check(shop.cancelMerchantBossPrompt().success() && shop.finishMerchant().success(), "Zero spend");
+    }
+
+    private void testEmptyGuard() {
+        enterShop();
+        check(shop.finishMerchant().success() && dungeon.enterRoom(FINAL).success(), "Final");
+        check(!dungeon.onRoomEventOpened(FINAL, RoomEventType.EMPTY_SHOP).success(), "Fake empty shop");
+        check(shop.openMerchant(FINAL).success(), "Normal shop unavailable");
+    }
+
+    private void testPaymentGuard() {
+        enterShop();
+        beforeSpend = () -> check(!dungeon.onRoomEventCompleted(SHOP, RoomEventType.SHOP).success(), "Map bypassed payment");
+        check(buy("red") == SUCCESS && shop.finishMerchant().success(), "Payment");
+    }
+
+    private void testClearGuard() {
+        fight();
+        shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(!dungeon.finishMerchantBattle(SHOP, fightId).success(), "Map bypassed clearance");
+        check(shop.onMerchantBattleCleared(fightId).success(), "Official clearance failed");
+        check(dungeon.enterRoom(FINAL).success() && !dungeon.onRoomEventOpened(FINAL, RoomEventType.SHOP).success(),
+            "Closed shop accepted trading");
+    }
+
+    private void testHiddenReplay() {
+        enterShop();
+        shop.closeMerchant();
+        check(shop.tryBuyMerchantItem("red", "delayed") == UNAVAILABLE, "Hidden");
+        shop.openMerchant(SHOP);
+        check(shop.tryBuyMerchantItem("red", "delayed") == UNAVAILABLE && gold == 10 && hp.signum() == 0, "Hidden replay");
+        check(shop.tryBuyMerchantItem("blue", "delayed") == UNAVAILABLE, "Changed item");
+        check(shop.tryBuyMerchantItem("red", "new") == SUCCESS, "New request blocked");
+    }
+
+    private void testPromptReplay() {
+        enterShop();
+        prompt();
+        check(shop.tryBuyMerchantItem("red", "ignored") == AWAITING_CONFIRMATION, "Prompt click");
+        shop.cancelMerchantBossPrompt();
+        shop.tryBuyMerchantItem("red", "ignored");
+        check(count() == 0, "Prompt replay counted");
+    }
+
+    private void testNestedReplay() {
+        enterShop();
+        onHeal = () -> {
+            check(shop.tryBuyMerchantItem("red", "outer") == UNAVAILABLE, "Same request reentry");
+            check(shop.tryBuyMerchantItem("blue", "nested") == UNAVAILABLE, "Nested request");
+        };
+        check(shop.tryBuyMerchantItem("red", "outer") == SUCCESS, "Outer failed");
+        check(shop.tryBuyMerchantItem("blue", "nested") == UNAVAILABLE && debits == 1, "Nested replay");
+        check(shop.tryBuyMerchantItem("red", "outer") == SUCCESS && debits == 1, "Outer receipt lost");
+    }
+
+    private void testUnknown() {
+        enterShop();
+        afterSpend = () -> { throw new IllegalStateException("uncertain"); };
+        throwsState(() -> buy("red"));
+        check(buy("red") == UNAVAILABLE && !shop.finishMerchant().success(), "Uncertain payment replay");
+        check(hp.equals(new BigDecimal("2.35")), "Double grant");
+    }
+
+    private void testBalanceAtPayment() {
+        enterShop();
+        beforeSpend = () -> gold = 0;
+        check(buy("red") == INSUFFICIENT_GOLD && count() == 1, "A rejected changed balance");
+        check(debits == 0 && hp.signum() == 0 && !savedAction.getAsBoolean(), "Late callback after shortage");
+    }
+
+    private void testRestoreException() {
+        enterShop();
+        onHeal = () -> { throw new IllegalStateException("after restore"); };
+        throwsState(() -> buy("red"));
+        check(buy("blue") == UNAVAILABLE && gold == 10 && hp.equals(new BigDecimal("2.35")), "Restore replay");
+        check(count() == 0 && !shop.finishMerchant().success(), "Unknown restore treated as a normal failure");
+    }
+
+    private void testStrategyUncertain() {
+        enterShop();
+        afterSpend = () -> { throw new IllegalStateException("settlement lost"); };
+        throwsState(() -> buy("common"));
+        check(buy("common") == UNAVAILABLE && effects.equals(List.of("u1")) && refreshes == 1,
+            "Strategy reapplied without confirmed charge");
+    }
+
+    private void testStrategyReentry() {
+        enterShop();
+        repeat = true;
+        onApply = () -> check(buy("common") == UNAVAILABLE && !shop.finishMerchant().success(), "Batch reentry");
+        check(shop.tryBuyMerchantItem("attribute", "a") == SUCCESS, "Outer strategy rejected");
+        check(shop.tryBuyMerchantItem("attribute", "a") == SUCCESS && effects.size() == 1 && debits == 1,
+            "Strategy payment replayed");
+    }
+
+    private int count() {
+        return shop.getMerchantStatus().insufficientGoldCount();
+    }
+
+    private void prompt() {
+        gold = 0;
+        for (int i = 1; i <= 4; i++) {
+            check(buy("red") == INSUFFICIENT_GOLD && count() == i, "Incorrect failure count");
+        }
+        check(buy("blue") == PROMPT_PROVOKE_BOSS && count() == 5, "Fifth click");
+        check(shop.getMerchantStatus().state() == MerchantState.AWAITING_CONFIRMATION && starts == 0, "Auto battle");
+    }
+
+    private void testCounter() {
+        enterShop();
+        gold = 0;
+        check(shop.tryBuyMerchantItem("red", "r") == INSUFFICIENT_GOLD, "First attempt");
+        check(shop.tryBuyMerchantItem("red", "r") == INSUFFICIENT_GOLD && count() == 1, "Retry counted twice");
+        check(buy("missing") == INVALID_ITEM && count() == 1, "Invalid click counted");
+        shop.closeMerchant();
+        check(buy("red") == UNAVAILABLE && count() == 1, "Closing reset count");
+        check(shop.openMerchant(SHOP).success() && count() == 1, "Reopen reset count");
+        gold = 10;
+        rejectC = true;
+        check(buy("common") == UNAVAILABLE && count() == 1, "Failed effect counted");
+        check(buy("red") == SUCCESS && count() == 0, "Success did not reset");
+        prompt();
+        check(buy("red") == AWAITING_CONFIRMATION && count() == 5, "Repeat prompt");
+        shop.closeMerchant();
+        check(!shop.finishMerchant().success() && !shop.triggerMerchantBossFight().success(), "Hidden prompt");
+        check(shop.openMerchant(SHOP).success() && buy("blue") == AWAITING_CONFIRMATION, "Lost prompt");
+        check(shop.cancelMerchantBossPrompt().success() && count() == 0, "Cancel");
+        check(!shop.triggerMerchantBossFight().success() && buy("red") == INSUFFICIENT_GOLD, "Canceled prompt");
+    }
+
+    private void testVisit() {
+        enterShop();
+        check(shop.finishMerchant().success() && shop.openMerchant(SHOP).success(), "Completed shop");
+        gold = 0;
+        check(buy("red") == INSUFFICIENT_GOLD, "Count setup");
+        roundTrip();
+        check(buy("red") == UNAVAILABLE && count() == 0, "Old visit survived");
+        check(shop.openMerchant(SHOP).success(), "New visit");
+        prompt();
+        roundTrip();
+        check(!shop.triggerMerchantBossFight().success(), "Old confirmation accepted");
+        check(shop.openMerchant(SHOP).success() && count() == 0, "Prompt leaked");
+        buy("red");
+        check(dungeon.enterRoom(ELITE).success(), "Leave");
+        shop.onMerchantRoomLeft(SHOP);
+        check(count() == 0 && shop.getMerchantStatus().room() == null, "Explicit leave");
+    }
+
+    private void testFight() {
+        enterShop();
+        prompt();
+        startOk = false;
+        check(!shop.triggerMerchantBossFight().success() && !dungeon.isDoorsLocked(), "Failed start locked");
+        check(!shop.getMerchantStatus().shopsClosed() && count() == 5, "False closure");
+        startOk = true;
+        duringStart = () -> check(!shop.triggerMerchantBossFight().success()
+            && !shop.cancelMerchantBossPrompt().success(), "Nested start");
+        check(shop.triggerMerchantBossFight().success() && starts == 2, "Start retry");
+        check(!shop.triggerMerchantBossFight().success() && starts == 2, "Duplicate start");
+        check(shop.getMerchantStatus().shopsClosed() && shop.getMerchantStatus().encounterId().equals(fightId),
+            "Encounter ID");
+        check(dungeon.isDoorsLocked() && dungeon.getCurrentRoom().type() == RoomType.SHOP, "Door/type");
+        check(!shop.finishMerchant().success() && buy("blue") == SHOP_CLOSED, "Fight allowed trade");
+        check(!dungeon.onRoomCleared(SHOP).success() && !dungeon.enterRoom(ELITE).success(), "Premature clear");
+    }
+
+    private void enterCompletedFinal() {
+        enterShop();
+        check(shop.finishMerchant().success() && dungeon.enterRoom(FINAL).success(), "Final shop");
+        check(shop.openMerchant(FINAL).success() && shop.finishMerchant().success(), "Complete final");
+        check(dungeon.isPortalOpen() && shop.openMerchant(FINAL).success(), "Reopen final");
+    }
+
+    private void testPortalLock() {
+        enterCompletedFinal();
+        prompt();
+        startOk = false;
+        check(!shop.triggerMerchantBossFight().success() && dungeon.isPortalOpen(), "Portal not restored");
+        startOk = true;
+        duringStart = () -> check(!dungeon.useFinalPortal(FINAL).success(), "Portal during start");
+        check(shop.triggerMerchantBossFight().success(), "Final fight");
+        check(dungeon.isDoorsLocked() && !dungeon.isPortalOpen() && dungeon.getState(FINAL).completed(), "Lost state");
+        check(!dungeon.useFinalPortal(FINAL).success() && !dungeon.enterRoom(SHOP).success(), "Escaped fight");
+        check(!dungeon.claimRoomReward(FINAL, () -> true).success(), "Ordinary reward during battle");
+    }
+
+    @Override public boolean startMerchantBoss(RoomRef room, String id) {
+        starts++;
+        duringStart.run();
+        if (startOk) fightId = id;
+        return startOk;
+    }
+
+    private static final PlayerResourceSnapshot SNAPSHOT = new PlayerResourceSnapshot(
+        new BigDecimal("77"), new BigDecimal("100"), new BigDecimal("7.891"), new BigDecimal("21.03"));
+
+    private void fight() {
+        enterShop();
+        prompt();
+        check(shop.triggerMerchantBossFight().success(), "Start");
+    }
+
+    private void testDeathAndEmptyShop() {
+        fight();
+        check(shop.onMerchantBossDefeated("wrong", SNAPSHOT) == null && shop.onMerchantBossDefeated(fightId, null)
+            == null && spawns == 0, "Invalid death");
+        check(!shop.onMerchantBattleCleared(fightId).success()
+            && !dungeon.finishMerchantBattle(SHOP, fightId).success(), "Cleared before death");
+        check(shop.onMerchantStrategyOrbPickedUp(fightId) == null, "Early orb");
+        duringSpawn = () -> {
+            check(!shop.retryMerchantDrops(fightId) && !shop.onMerchantBattleCleared(fightId).success(), "Reentry");
+            check(shop.onMerchantBossDefeated(fightId, null) == sent, "Death reentry changed bundle");
+        };
+        MerchantDropBundle drops = shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(drops == sent && drops.goldAmount() == 123 && spawns == 1, "Incorrect drop");
+        check(drops.healPerRedOrb().compareTo(new BigDecimal("2.3")) == 0, "Red precision");
+        check(drops.manaPerBlueOrb().compareTo(new BigDecimal("1.3139")) == 0, "Blue precision");
+        check(drops.healPerRedOrb().multiply(BigDecimal.valueOf(MerchantDropBundle.RED_ORBS))
+            .compareTo(new BigDecimal("11.5")) == 0, "Total red");
+        check(drops.manaPerBlueOrb().multiply(BigDecimal.valueOf(MerchantDropBundle.BLUE_ORBS))
+            .compareTo(new BigDecimal("6.5695")) == 0, "Total blue");
+        check(shop.getMerchantStatus().state() == MerchantState.DEFEATED && dungeon.isDoorsLocked()
+            && !dungeon.getState(SHOP).completed(), "Death unlocked early");
+        check(!shop.finishMerchant().success() && !shop.onMerchantBattleCleared("wrong").success(), "Early finish");
+        check(shop.onMerchantBattleCleared(fightId).success() && !dungeon.isDoorsLocked(), "Battle clear");
+        check(dungeon.getState(SHOP).completed() && dungeon.getState(SHOP).eventCompleted()
+            && !dungeon.getState(SHOP).rewardGranted() && gold == 0, "Wrong reward/room state");
+        check(!shop.onMerchantBattleCleared(fightId).success(), "Duplicate clear");
+        check(dungeon.enterRoom(FINAL).success() && shop.openMerchant(FINAL).success(), "Enter closed final");
+        check(shop.getMerchantStatus().shopsClosed() && count() == 0 && buy("blue") == SHOP_CLOSED, "Closed sale");
+        check(dungeon.getState(FINAL).eventType() == RoomEventType.EMPTY_SHOP && !dungeon.isPortalOpen(),
+            "Empty opening finished event");
+        shop.closeMerchant();
+        check(!dungeon.isPortalOpen() && shop.finishMerchant().success() && dungeon.isPortalOpen(), "Empty exit");
+        check(dungeon.useFinalPortal(FINAL).success(), "Stuck in empty shop");
+        check(shop.onMerchantBossDefeated(fightId, SNAPSHOT) == drops && spawns == 1, "Repeated death in next room");
+    }
+
+    private void testFinalRecovery() {
+        enterCompletedFinal();
+        prompt();
+        check(shop.triggerMerchantBossFight().success(), "Start final");
+        PlayerResourceSnapshot full = new PlayerResourceSnapshot(BigDecimal.ONE, BigDecimal.ONE,
+            BigDecimal.ZERO, BigDecimal.ZERO);
+        MerchantDropBundle drops = shop.onMerchantBossDefeated(fightId, full);
+        check(drops.healPerRedOrb().signum() == 0 && drops.manaPerBlueOrb().signum() == 0, "Full resources");
+        check(!dungeon.isPortalOpen() && !dungeon.useFinalPortal(FINAL).success(), "Death opened portal");
+        check(shop.onMerchantBattleCleared(fightId).success() && dungeon.isPortalOpen(), "Restore portal");
+        check(dungeon.useFinalPortal(FINAL).success() && dungeon.isDoorsLocked(), "Next stage combat");
+    }
+
+    private void testUnfinishedFinal() {
+        enterShop();
+        check(shop.finishMerchant().success() && dungeon.enterRoom(FINAL).success()
+            && shop.openMerchant(FINAL).success(), "Unfinished final setup");
+        prompt();
+        check(shop.triggerMerchantBossFight().success(), "Unfinished final start");
+        check(shop.onMerchantBossDefeated(fightId, SNAPSHOT) != null && !dungeon.isPortalOpen(),
+            "Death completed unfinished final");
+        check(shop.onMerchantBattleCleared(fightId).success() && dungeon.getState(FINAL).eventCompleted()
+            && dungeon.isPortalOpen(), "Unfinished final portal blocked");
+        check(dungeon.useFinalPortal(FINAL).success(), "Unfinished final exit");
+    }
+
+    private void testFailedStartException() {
+        enterCompletedFinal();
+        prompt();
+        duringStart = () -> { throw new IllegalStateException("world refused before creating boss"); };
+        throwsState(() -> shop.triggerMerchantBossFight());
+        check(dungeon.isPortalOpen() && !shop.getMerchantStatus().shopsClosed()
+            && shop.getMerchantStatus().state() == MerchantState.AWAITING_CONFIRMATION, "Start exception leaked");
+        check(shop.cancelMerchantBossPrompt().success() && count() == 0, "Prompt stuck after failed start");
+    }
+
+    private void testDropRetryAndOrb() {
+        fight();
+        spawnOk = false;
+        MerchantDropBundle original = shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(original == sent && spawns == 1 && shop.onMerchantStrategyOrbPickedUp(fightId) == null, "Spawn failure");
+        PlayerResourceSnapshot later = new PlayerResourceSnapshot(BigDecimal.ONE, BigDecimal.TEN,
+            BigDecimal.ZERO, BigDecimal.TEN);
+        check(shop.onMerchantBossDefeated(fightId, later) == original && spawns == 1, "Death recalculated");
+        check(!shop.retryMerchantDrops("bad") && !shop.retryMerchantDrops(fightId) && spawns == 2, "Failed retry");
+        spawnOk = true;
+        check(shop.retryMerchantDrops(fightId) && sent == original && spawns == 3, "Retry changed bundle");
+        check(shop.retryMerchantDrops(fightId) && spawns == 3 && spawnedGroups == 1, "Duplicate drops");
+        check(shop.onMerchantStrategyOrbPickedUp("wrong") == null, "Forged orb");
+        failWeapon = true;
+        throwsState(() -> shop.onMerchantStrategyOrbPickedUp(fightId));
+        failWeapon = false;
+        StrategyOffer offer = shop.onMerchantStrategyOrbPickedUp(fightId);
+        check(offer != null && shop.onMerchantStrategyOrbPickedUp(fightId) == offer
+            && strategies.onMerchantStrategyOrbPickedUp(fightId) == offer, "Orb not cached");
+        check(offer.guaranteedSynergy() == null && offer.cards().stream().map(StrategyCard::id).toList()
+            .equals(List.of("m3", "m1", "m4", "m5", "m2")), "Wrong exclusive five");
+        check(strategies.selectStrategyCard(offer.offerId(), "m1").success() && effects.equals(List.of("m1")),
+            "Orb submission");
+        check(shop.onMerchantStrategyOrbPickedUp(fightId) == null
+            && !strategies.selectStrategyCard(offer.offerId(), "m1").success(), "Repeated grant");
+        check(strategies.drawPentagramFive(eliteOffer.rewardId()) == eliteOffer
+            && strategies.getPendingSynergy(SWORD) == SynergyType.POISON_FIRE, "Orb affected ordinary offer");
+    }
+
+    private void testRunIsolation(DungeonMap map) {
+        fight();
+        duringSpawn = () -> { throw new IllegalStateException("response lost"); };
+        throwsState(() -> shop.onMerchantBossDefeated(fightId, SNAPSHOT));
+        MerchantDropBundle original = sent;
+        duringSpawn = () -> {};
+        check(shop.retryMerchantDrops(fightId) && sent == original && spawnedGroups == 1, "Ambiguous spawn");
+        MerchantTest fresh = new MerchantTest(map);
+        fresh.enterShop();
+        check(!fresh.shop.getMerchantStatus().shopsClosed() && fresh.count() == 0
+            && !fresh.dungeon.isDoorsLocked(), "State leaked to fresh run");
+        check(fresh.shop.onMerchantBossDefeated(fightId, SNAPSHOT) == null
+            && !fresh.shop.retryMerchantDrops(fightId) && fresh.shop.onMerchantStrategyOrbPickedUp(fightId) == null
+            && fresh.strategies.onMerchantStrategyOrbPickedUp(fightId) == null, "Foreign encounter");
+        fresh.prompt();
+        check(fresh.shop.triggerMerchantBossFight().success() && !fresh.fightId.equals(fightId), "ID reused");
+        check(fresh.shop.onMerchantBossDefeated(fightId, SNAPSHOT) == null && fresh.spawns == 0, "Old ID accepted");
+    }
+
+    @Override public boolean spawnMerchantDrops(RoomRef room, String id, MerchantDropBundle drops) {
+        check(id.equals(fightId) && room.equals(dungeon.getCurrentRoomRef()), "Wrong spawn target");
+        spawns++;
+        sent = drops;
+        if (spawnOk && spawnedGroups == 0) spawnedGroups++;
+        duringSpawn.run();
+        return spawnOk;
+    }
+
+    private StrategyPreparation prepare(EffectOwner owner, List<StrategyApplication> list) {
+        int before = effects.size();
+        return new StrategyPreparation(true, "", new PreparedStrategyBatch() {
+            @Override public ActionResult apply() {
+                calls.add(owner.name());
+                onApply.run();
+                for (StrategyApplication app : list) {
+                    if (app.card().effectOwner() == owner) effects.add(app.card().id());
+                }
+                return new ActionResult(owner != EffectOwner.C || !rejectC, "test");
+            }
+
+            @Override public void rollback() {
+                calls.add("undo" + owner);
+                while (effects.size() > before) effects.removeLast();
+            }
+        });
+    }
+
+    @Override public int getGold() { return gold; }
+
+    @Override public boolean trySpendGold(int amount, BooleanSupplier action) {
+        savedAction = action;
+        beforeSpend.run();
+        if (gold < amount || !action.getAsBoolean()) return false;
+        if (repeat) check(!action.getAsBoolean(), "Callback reused");
+        afterSpend.run();
+        gold -= amount;
+        debits++;
+        return true;
+    }
+
+    @Override public void restoreHp(BigDecimal amount) { hp = hp.add(amount); onHeal.run(); }
+    @Override public void restoreMana(BigDecimal amount) { mana = mana.add(amount); }
+    @Override public WeaponPanel getWeaponPanel(WeaponKind kind) { throw new AssertionError(); }
+    @Override public UpgradePreview previewUpgrades(WeaponKind kind, List<UpgradeRequest> items) {
+        throw new AssertionError();
+    }
+    @Override public boolean applyUpgrades(WeaponKind kind, List<UpgradeRequest> items) {
+        throw new AssertionError();
+    }
+
+    private static void throwsState(Runnable action) {
+        try {
+            action.run();
+            throw new AssertionError("Missing exception");
+        } catch (IllegalStateException expected) {
+            checks++;
+        }
+    }
+
+    private static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+        checks++;
+    }
+}

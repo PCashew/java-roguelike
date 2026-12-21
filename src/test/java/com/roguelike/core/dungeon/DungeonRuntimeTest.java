@@ -46,13 +46,17 @@ public final class DungeonRuntimeTest {
             }
         }
         check(runtime.isDoorsLocked(), "Initial combat must lock before enemies spawn");
+        long firstVisit = runtime.getRoomVisitId();
+        check(firstVisit == 1, "Initial visit");
         accepted(runtime.enterRoom(first));
+        check(runtime.getRoomVisitId() == firstVisit, "Repeated entry changed visit");
         check(runtime.getState(first).equals(initial) && runtime.isDoorsLocked(), "Repeated entry reset state");
         rejected(runtime.enterRoom(shop));
         check(!runtime.getState(shop).visited(), "Failed move visited target");
         rejected(runtime.onRoomCleared(shop));
         rejected(runtime.onRoomEventOpened(first, RoomEventType.SHOP));
         rejected(runtime.useFinalPortal(first));
+        check(runtime.getRoomVisitId() == firstVisit, "Rejected move or portal changed visit");
         int[] grants = {0};
         rejected(runtime.claimRoomReward(first, () -> { grants[0]++; return true; }));
         check(grants[0] == 0, "Unfinished room granted reward");
@@ -85,6 +89,7 @@ public final class DungeonRuntimeTest {
         check(grants[0] == 1 && runtime.getState(first).rewardGranted(), "Reward must apply once");
 
         accepted(runtime.enterRoom(shop));
+        check(runtime.getRoomVisitId() == firstVisit + 1, "Room change did not advance visit once");
         check(runtime.getCurrentRoom().type() == RoomType.SHOP, "Seed fixture must have a shop");
         check(!runtime.isDoorsLocked(), "Event is not a combat lock");
         rejected(runtime.enterRoom(first));
@@ -106,6 +111,7 @@ public final class DungeonRuntimeTest {
         accepted(runtime.onRoomEventOpened(shop, RoomEventType.SHOP));
         check(runtime.getState(shop).equals(finishedEvent), "Completed event was reset");
         accepted(runtime.enterRoom(first));
+        check(runtime.getRoomVisitId() == firstVisit + 2, "Return did not advance visit");
         check(runtime.getState(first).rewardGranted() && !runtime.isDoorsLocked(), "Return lost reward or re-locked combat");
         rejected(runtime.onRoomCleared(first));
         rejected(runtime.claimRoomReward(first, () -> { grants[0]++; return true; }));
@@ -145,11 +151,14 @@ public final class DungeonRuntimeTest {
                 rejected(runtime.enterRoom(new RoomRef(stage + 1, 1)));
                 rejected(runtime.useFinalPortal(new RoomRef(stage + 1, 6)));
                 RoomState before = runtime.getState(finalRoom);
+                long visit = runtime.getRoomVisitId();
                 accepted(runtime.useFinalPortal(finalRoom));
+                check(runtime.getRoomVisitId() == visit + 1, "Portal did not advance visit once");
                 check(runtime.getState(finalRoom).equals(before), "Stage transition reset previous state");
                 rejected(runtime.useFinalPortal(finalRoom));
                 rejected(runtime.onRoomCleared(finalRoom));
                 rejected(runtime.enterRoom(finalRoom));
+                check(runtime.getRoomVisitId() == visit + 1, "Rejected transition changed visit");
             } else {
                 check(runtime.getCurrentRoom().type() == RoomType.BOSS, "Final room must be BOSS");
                 check(runtime.isActCompleted(), "Boss clear must end act");
