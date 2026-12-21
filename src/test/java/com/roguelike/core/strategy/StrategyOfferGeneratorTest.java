@@ -39,6 +39,7 @@ public final class StrategyOfferGeneratorTest {
         testGenerationRetry(map, catalog);
         testRandomPools(map, catalog);
         SynergyTest.run(map, fixtures(), NORMAL, MERCHANT);
+        StrategyBatchTest.run(map, fixtures(), NORMAL, MERCHANT);
         System.out.println("PASS: strategy offers, " + checks + " checks (100 seeds included).");
     }
 
@@ -104,7 +105,8 @@ public final class StrategyOfferGeneratorTest {
         DungeonRuntime dungeon = new DungeonRuntime(map);
         WeaponKind[] current = {WeaponKind.SWORD};
         StrategyOfferGenerator generator = new StrategyOfferGenerator(catalog, dungeon, () -> current[0],
-            id -> false, new Random(7), (kind, slot) -> null, (card, target) -> true);
+            id -> false, new Random(7), (kind, slot) -> null,
+            new TestStrategyModule(EffectOwner.B), new TestStrategyModule(EffectOwner.C), () -> {});
         RoomRef first = new RoomRef(1, 1);
         RoomRef elite = new RoomRef(1, 2);
         check(generator.drawPentagramFive(null) == null && generator.drawPentagramFive("made-up") == null, "Bad ID");
@@ -162,7 +164,8 @@ public final class StrategyOfferGeneratorTest {
         Set<String> available = new HashSet<>();
         WeaponKind[] current = {WeaponKind.BOW};
         StrategyOfferGenerator generator = new StrategyOfferGenerator(catalog, new DungeonRuntime(map),
-            () -> current[0], available::contains, new Random(5), (kind, slot) -> null, (card, target) -> true);
+            () -> current[0], available::contains, new Random(5), (kind, slot) -> null,
+            new TestStrategyModule(EffectOwner.B), new TestStrategyModule(EffectOwner.C), () -> {});
         check(generator.onMerchantStrategyOrbPickedUp(null) == null && generator.onMerchantStrategyOrbPickedUp(" ") == null,
             "Empty encounter ID");
         check(generator.onMerchantStrategyOrbPickedUp("starting") == null, "Unknown encounter granted cards");
@@ -178,7 +181,7 @@ public final class StrategyOfferGeneratorTest {
         current[0] = WeaponKind.SWORD;
         check(generator.onMerchantStrategyOrbPickedUp("starting") == merchant, "Lost offer after pickup");
         check(generator.openStartingChallengeOffer() == challenge, "Rerolled challenges");
-        // 开局多选留到第三部分。单选入口不能完成或消耗挑战候选。
+        // 单选入口不能完成或消耗挑战候选。
         check(!generator.selectStrategyCard(challenge.offerId(), challenge.cards().get(0).id()).success()
             && generator.openStartingChallengeOffer() == challenge, "Single choice consumed challenges");
         available.add("starting");
@@ -199,7 +202,8 @@ public final class StrategyOfferGeneratorTest {
         Set<String> available = new HashSet<>(Set.of("orb"));
         WeaponKind[] current = {WeaponKind.BOW};
         StrategyOfferGenerator generator = new StrategyOfferGenerator(catalog, new DungeonRuntime(map),
-            () -> current[0], available::contains, new Random(9), (kind, slot) -> null, (card, target) -> true);
+            () -> current[0], available::contains, new Random(9), (kind, slot) -> null,
+            new TestStrategyModule(EffectOwner.B), new TestStrategyModule(EffectOwner.C), () -> {});
 
         check(generator.onMerchantStrategyOrbPickedUp("unknown") == null, "Invalid encounter created offer");
         check(generator.onMerchantStrategyOrbPickedUp("orb") == null, "Incomplete merchant pool was accepted");
@@ -239,7 +243,8 @@ public final class StrategyOfferGeneratorTest {
 
         DungeonRuntime second = new DungeonRuntime(map);
         StrategyOfferGenerator nextRun = new StrategyOfferGenerator(catalog, second, () -> WeaponKind.SWORD,
-            id -> false, new Random(8), (kind, slot) -> null, (card, target) -> true);
+            id -> false, new Random(8), (kind, slot) -> null,
+            new TestStrategyModule(EffectOwner.B), new TestStrategyModule(EffectOwner.C), () -> {});
         String newReward = firstReward(second, nextRun);
         check(!oldReward.equals(newReward) && nextRun.drawPentagramFive(oldReward) == null, "Stale room reward");
         check(nextRun.drawPentagramFive(newReward) != null
@@ -263,12 +268,14 @@ public final class StrategyOfferGeneratorTest {
             int commits;
         }
         Queries queries = new Queries();
+        TestStrategyModule b = new TestStrategyModule(EffectOwner.B);
+        b.onApply = () -> queries.commits++;
         DungeonRuntime dungeon = new DungeonRuntime(map);
         StrategyOfferGenerator generator = new StrategyOfferGenerator(catalog, dungeon,
             () -> { queries.weapon.run(); return WeaponKind.SWORD; },
             id -> { queries.merchant.run(); return true; }, new Random(11),
             (kind, slot) -> { queries.inscription.run(); return null; },
-            (card, target) -> { queries.commits++; return true; });
+            b, new TestStrategyModule(EffectOwner.C), () -> {});
         String reward = firstReward(dungeon, generator);
         queries.weapon = () -> {
             queries.weapon = () -> {};
@@ -317,7 +324,8 @@ public final class StrategyOfferGeneratorTest {
             }, new Random(12), (kind, slot) -> {
                 if (fail[0]) throw new IllegalStateException("Test inscription failure");
                 return null;
-            }, (card, target) -> true);
+            },
+            new TestStrategyModule(EffectOwner.B), new TestStrategyModule(EffectOwner.C), () -> {});
         String reward = firstReward(dungeon, generator);
         fail[0] = true;
         rejects(IllegalStateException.class, () -> generator.drawPentagramFive(reward));

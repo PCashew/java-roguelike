@@ -19,7 +19,7 @@
 
 | 场景 | 调用方式 |
 | --- | --- |
-| 开局 | 开局流程调用 `openStartingChallengeOffer()`。多选和跳过留给选择阶段 |
+| 开局 | 开局流程调用 `openStartingChallengeOffer()`。调用 `selectStartingChallenges(offerId, cardIds)` 多选，空集合表示跳过 |
 | 精英房 | D 在 `claimRoomReward` 成功返回后、离开房间前调用 `registerCurrentEliteReward()`，取得本局奖励编号。随后调用 `drawPentagramFive(rewardId)` |
 | 行商策略球 | A 检查实体和拾取条件后调用 D 的 `onMerchantStrategyOrbPickedUp(encounterId)`。D 仅准备或复用候选。A 收到有效候选后才确认拾取并移除实体，返回 `null` 或抛出异常时保留实体 |
 
@@ -27,7 +27,7 @@
 
 三种候选生成期间，同一 `rewardId` 的嵌套请求返回 `null`。不同奖励可以独立生成。生成失败或抛出异常时释放保护，允许重试。
 
-普通五芒星和商人策略球通过 `selectStrategyCard(offerId, cardId)` 单选。只有校验通过且提交回调成功，候选才会标为 `COMPLETED`。测试通过模拟提交回调验证这一流程。开局挑战多选及 B/C 批次提交与回滚尚未实现。
+普通五芒星和商人策略球通过 `selectStrategyCard(offerId, cardId)` 单选。开局多选和单选共用[第三部分的批次提交与回滚流程](D_STRATEGY_STAGE4_PART3.md)。非空选择必须接入 B/C 才能完成。
 
 ## 独立编译
 

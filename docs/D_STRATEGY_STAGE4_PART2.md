@@ -4,16 +4,18 @@
 
 ## 依赖接入
 
-每局仍只创建一个 `StrategyOfferGenerator`。原五参数构造方法保留给第一部分的候选预览，按空槽处理，没有提交方时拒绝消费奖励。需要保底和选卡时，在原五个参数之后传入两个方法引用。
+每局仍只创建一个 `StrategyOfferGenerator`。原五参数构造方法保留给第一部分的候选预览，按空槽处理，未接入提交方时只允许跳过开局挑战。正式选卡改用[第三部分](D_STRATEGY_STAGE4_PART3.md)的九参数构造方法，在原五个参数之后依次传入以下方法引用。
 
 | 新参数 | 作用 |
 | --- | --- |
 | `BiFunction<WeaponKind, Integer, ElementType> inscription` | 对接 C 的 `getInscription(kind, slot)`，读取 0、1 两个槽，空槽返回 null |
-| `BiPredicate<StrategyCard, WeaponKind> commitSelection` | D 的单选提交回调。参数为原候选中的卡和固定目标武器，仅实际成功后返回 true。玩家级效果不靠目标武器决定归属 |
+| `StrategyBatchPreparer prepareB` | B 准备属性及联动相关效果 |
+| `StrategyBatchPreparer prepareC` | C 准备武器相关效果 |
+| `Runnable rebuildBakedStats` | 非空选择成功后由 B 统一刷新面板 |
 
 C 的槽位应在构造前可读。装配时将 `generator::onInscriptionsChanged` 作为 `Consumer<WeaponKind>` 交给 C，刻印修改成功后只通知对应武器。C 不需要引用 D 的具体类。所有调用在同一个游戏逻辑线程完成。
 
-单选提交回调目前由测试替身提供。返回 false 或抛出异常时，D 不完成候选、不登记联动，异常继续向上传播。真实提交方需保证失败时没有残留效果，本阶段没有实现 B/C 批次与回滚。
+原七参数构造方法中的布尔回调已移除。单选入口签名保持不变。玩家级效果的 `StrategyApplication.targetWeapon` 为 `null`，武器级效果使用原候选固定的武器。
 
 ## 状态与抽取
 

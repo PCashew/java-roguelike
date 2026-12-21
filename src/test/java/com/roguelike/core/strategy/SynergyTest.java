@@ -34,13 +34,15 @@ final class SynergyTest {
         dungeon = new DungeonRuntime(map);
         slots.put(SWORD, new ElementType[] {POISON, FIRE});
         slots.put(BOW, new ElementType[] {ELECTRIC, PHYSICAL});
+        TestStrategyModule b = new TestStrategyModule(EffectOwner.B);
+        b.onApply = () -> {
+            commits++;
+            lastTarget = b.received.get(0).targetWeapon();
+            duringCommit.run();
+            b.rejectApplication = !accept;
+        };
         generator = new StrategyOfferGenerator(catalog, dungeon, () -> current, "boss"::equals, new Random(3),
-            (kind, slot) -> slots.get(kind)[slot], (card, target) -> {
-                commits++;
-                lastTarget = target;
-                duringCommit.run();
-                return accept;
-            });
+            (kind, slot) -> slots.get(kind)[slot], b, new TestStrategyModule(EffectOwner.C), () -> {});
         changed = generator::onInscriptionsChanged;
     }
 
@@ -123,7 +125,7 @@ final class SynergyTest {
         check(!select(start, 0) && commits == 0, "Challenge accepted by single-choice method");
         check(select(orb, 0) && generator.getPendingSynergy(BOW) == ELECTRIC_PHYSICAL, "Merchant cleared guarantee");
         current = SWORD;
-        check(select(bow, 0) && lastTarget == BOW, "Selection followed current weapon");
+        check(select(bow, 0) && bow.targetWeapon() == BOW && lastTarget == null, "Player synergy target");
         check(generator.getPendingSynergy(SWORD) == POISON_FIRE && generator.getPendingSynergy(BOW) == null,
             "Unlock cleared unrelated pending");
         check(generator.getActiveSynergy(BOW) == ELECTRIC_PHYSICAL && generator.getActiveSynergy(SWORD) == null,
@@ -153,7 +155,8 @@ final class SynergyTest {
         check(reopened == original && reopened.status() == OfferStatus.OFFERED
             && reopened.cards().equals(before), "Offer invalidated or replaced");
         check(generator.getOwnedSynergies().isEmpty() && commits == 0, "Invalid choice had effects");
-        check(select(original, 1) && commits == 1 && lastTarget == SWORD, "Legal alternative rejected");
+        WeaponKind expected = original.cards().get(1).effectScope() == EffectScope.WEAPON ? SWORD : null;
+        check(select(original, 1) && commits == 1 && lastTarget == expected, "Legal alternative rejected");
         check(!select(original, 2) && generator.drawPentagramFive(original.rewardId()) == null, "Double selection");
         current = SWORD;
         draw(4, POISON_ELECTRIC);

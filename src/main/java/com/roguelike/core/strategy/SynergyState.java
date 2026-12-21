@@ -22,6 +22,13 @@ final class SynergyState {
         }
     }
 
+    /** 在提交前保存 D 的本局状态，异常恢复时不再调用外部刻印查询。 */
+    SynergyState(SynergyState original) {
+        inscription = original.inscription;
+        owned.addAll(original.owned);
+        pending.putAll(original.pending);
+    }
+
     private SynergyType readPair(WeaponKind kind) {
         Objects.requireNonNull(kind, "kind");
         return SynergyType.resolve(inscription.apply(kind, 0), inscription.apply(kind, 1));

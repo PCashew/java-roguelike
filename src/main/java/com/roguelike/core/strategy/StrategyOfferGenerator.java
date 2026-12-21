@@ -20,19 +20,22 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiFunction;
-import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-/** 每局一个实例，管理候选、联动资格和单选校验。实际效果由外部提交。 */
+/** 每局一个实例，管理候选、联动资格和选择提交。实际效果由 B/C 的批次执行。 */
 public final class StrategyOfferGenerator {
     private final StrategyCatalog catalog;
     private final DungeonRuntime dungeon;
     private final Supplier<WeaponKind> currentWeapon;
     private final Predicate<String> merchantRewardAvailable;
     private final Random random;
-    private final SynergyState synergies;
-    private final BiPredicate<StrategyCard, WeaponKind> commitSelection;
+    private SynergyState synergies;
+    private final StrategyBatchPreparer prepareB;
+    private final StrategyBatchPreparer prepareC;
+    private final Runnable rebuildBakedStats;
+    private final Map<String, List<StrategyApplication>> selections = new HashMap<>();
+    private boolean rollbackFailed;
     private boolean selecting;
     private final Map<RoomRef, String> eliteRewards = new HashMap<>();
     private final Map<String, StrategyOffer> offers = new HashMap<>();
@@ -41,23 +44,31 @@ public final class StrategyOfferGenerator {
     public StrategyOfferGenerator(StrategyCatalog catalog, DungeonRuntime dungeon,
                                   Supplier<WeaponKind> currentWeapon,
                                   Predicate<String> merchantRewardAvailable, Random random) {
-        // 兼容第一部分仅预览候选的调用，未接入提交方时不能消费奖励。
+        // 兼容第一部分的候选预览。未接入提交方时仅允许跳过开局挑战。
         this(catalog, dungeon, currentWeapon, merchantRewardAvailable, random,
-            (kind, slot) -> null, (card, target) -> false);
+            (kind, slot) -> null, StrategyOfferGenerator::unavailable, StrategyOfferGenerator::unavailable,
+            () -> { throw new IllegalStateException("No panel connected"); });
     }
 
-    /** inscription 读取 C 的槽位。commitSelection 仅在单选通过复查后调用，成功才返回 true。 */
+    private static StrategyPreparation unavailable(List<StrategyApplication> cards) {
+        return new StrategyPreparation(false, "No batch preparer connected", null);
+    }
+
+    /** 注入 C 的刻印查询、B/C 的批次准备方法和 B 的最终面板刷新方法。 */
     public StrategyOfferGenerator(StrategyCatalog catalog, DungeonRuntime dungeon,
                                   Supplier<WeaponKind> currentWeapon,
                                   Predicate<String> merchantRewardAvailable, Random random,
                                   BiFunction<WeaponKind, Integer, ElementType> inscription,
-                                  BiPredicate<StrategyCard, WeaponKind> commitSelection) {
+                                  StrategyBatchPreparer prepareB, StrategyBatchPreparer prepareC,
+                                  Runnable rebuildBakedStats) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.dungeon = Objects.requireNonNull(dungeon, "dungeon");
         this.currentWeapon = Objects.requireNonNull(currentWeapon, "currentWeapon");
         this.merchantRewardAvailable = Objects.requireNonNull(merchantRewardAvailable, "merchantRewardAvailable");
         this.random = Objects.requireNonNull(random, "random");
-        this.commitSelection = Objects.requireNonNull(commitSelection, "commitSelection");
+        this.prepareB = Objects.requireNonNull(prepareB, "prepareB");
+        this.prepareC = Objects.requireNonNull(prepareC, "prepareC");
+        this.rebuildBakedStats = Objects.requireNonNull(rebuildBakedStats, "rebuildBakedStats");
         this.synergies = new SynergyState(inscription);
     }
 
@@ -79,8 +90,18 @@ public final class StrategyOfferGenerator {
         synergies.sync(kind);
     }
 
-    /** 在精英房 claimRoomReward 成功后由 D 调用，重复登记同一房间只得到同一个编号。 */
+    private void checkRollbackState() {
+        if (rollbackFailed) {
+            throw new IllegalStateException("Previous rollback failed; stop this run");
+        }
+    }
+
+    /** 正常重复登记返回原编号。提交及回滚期间拒绝登记，不写入奖励表。 */
     public String registerCurrentEliteReward() {
+        checkRollbackState();
+        if (selecting) {
+            return null;
+        }
         RoomRef room = dungeon.getCurrentRoomRef();
         RoomState state = dungeon.getState(room);
         if (dungeon.getCurrentRoom().type() != RoomType.ELITE || !state.completed() || !state.rewardGranted()) {
@@ -118,13 +139,14 @@ public final class StrategyOfferGenerator {
 
     private StrategyOffer open(String id, StrategySource source) {
         String rewardId = source == StrategySource.MERCHANT_ONLY ? "merchant/" + id : id;
+        checkRollbackState();
         StrategyOffer previous = offers.get(rewardId);
         if (previous != null) {
             return previous.status() == OfferStatus.OFFERED ? previous : null;
         }
 
         // 必须在任何外部查询前登记。嵌套调用不能移除外层的保护。
-        if (!generatingRewards.add(rewardId)) {
+        if (selecting || !generatingRewards.add(rewardId)) {
             return null;
         }
         try {
@@ -167,26 +189,62 @@ public final class StrategyOfferGenerator {
         return offer;
     }
 
-    /** 只接受原候选中的单张卡。开局挑战由后续多选入口处理。 */
     public ActionResult selectStrategyCard(String offerId, String cardId) {
-        if (selecting) {
-            return new ActionResult(false, "Selection already in progress");
+        if (cardId == null) {
+            return new ActionResult(false, "Missing card ID");
+        }
+        return select(offerId, Set.of(cardId), false);
+    }
+
+    /** 仅接受开局候选。空集合表示跳过，不调用 B/C。 */
+    public ActionResult selectStartingChallenges(String offerId, Set<String> cardIds) {
+        return select(offerId, cardIds, true);
+    }
+
+    private ActionResult select(String offerId, Set<String> cardIds, boolean starting) {
+        checkRollbackState();
+        if (selecting || !generatingRewards.isEmpty()) {
+            return new ActionResult(false, "Strategy operation in progress");
         }
         StrategyOffer offer = findOffered(offerId);
-        if (offer == null || offer.source() == StrategySource.STARTING_CHALLENGE) {
-            return new ActionResult(false, "Not an available single-choice offer");
+        if (offer == null || starting != (offer.source() == StrategySource.STARTING_CHALLENGE)) {
+            return new ActionResult(false, "Unavailable or mismatched offer");
         }
-        for (StrategyCard card : offer.cards()) {
-            if (card.id().equals(cardId)) {
-                selecting = true;
-                try {
-                    return selectFromOffer(offer, card);
-                } finally {
-                    selecting = false;
-                }
+        if (cardIds == null) {
+            return new ActionResult(false, "Missing selection");
+        }
+        selecting = true;
+        try {
+            Set<String> requested = new HashSet<>(cardIds);
+            if (requested.size() > StrategyOffer.SIZE || requested.contains(null)) {
+                return new ActionResult(false, "Invalid card IDs");
             }
+            // 按候选原顺序组装，避免 Set 迭代顺序影响 B/C。只复查实际选择的卡。
+            List<StrategyApplication> chosen = new ArrayList<>();
+            WeaponKind target = offer.targetWeapon();
+            for (StrategyCard card : offer.cards()) {
+                if (!requested.remove(card.id())) {
+                    continue;
+                }
+                if (!card.supports(target) || (starting && card.category() != StrategyCategory.CHALLENGE)) {
+                    return new ActionResult(false, "Ineligible card");
+                }
+                if (offer.source() == StrategySource.NORMAL) {
+                    synergies.sync(target);
+                }
+                if (card.synergyType() != null && card.synergyType() != synergies.pending(target)) {
+                    return new ActionResult(false, "Synergy no longer eligible");
+                }
+                WeaponKind weapon = card.effectScope() == EffectScope.WEAPON ? target : null;
+                chosen.add(new StrategyApplication(card, weapon));
+            }
+            if (!requested.isEmpty()) {
+                return new ActionResult(false, "Card not in this offer");
+            }
+            return submit(offer, List.copyOf(chosen));
+        } finally {
+            selecting = false;
         }
-        return new ActionResult(false, "Card not in this offer");
     }
 
     private StrategyOffer findOffered(String offerId) {
@@ -198,24 +256,75 @@ public final class StrategyOfferGenerator {
         return null;
     }
 
-    private ActionResult selectFromOffer(StrategyOffer offer, StrategyCard card) {
-        WeaponKind target = offer.targetWeapon();
-        // 即使漏掉刻印通知，也按原目标武器复查。只拒绝失效卡，不替换整份候选。
-        if (offer.source() == StrategySource.NORMAL) {
-            synergies.sync(target);
+    private ActionResult submit(StrategyOffer offer, List<StrategyApplication> chosen) {
+        List<PreparedStrategyBatch> batches = new ArrayList<>(2);
+        SynergyState before = new SynergyState(synergies);
+        ActionResult result;
+        try {
+            result = chosen.isEmpty() ? new ActionResult(true, "") : prepareAndApply(chosen, batches);
+            if (result.success()) {
+                selections.put(offer.offerId(), chosen);
+                offers.put(offer.rewardId(), new StrategyOffer(offer.offerId(), offer.rewardId(), offer.source(),
+                    offer.targetWeapon(), offer.cards(), OfferStatus.COMPLETED, offer.guaranteedSynergy()));
+                for (StrategyApplication application : chosen) {
+                    SynergyType pair = application.card().synergyType();
+                    if (pair != null) {
+                        synergies.acquire(pair);
+                    }
+                }
+                if (!chosen.isEmpty()) {
+                    for (WeaponKind kind : WeaponKind.values()) {
+                        synergies.sync(kind);
+                    }
+                    rebuildBakedStats.run();
+                }
+                return result;
+            }
+        } catch (RuntimeException | Error failure) {
+            // 同步或刷新抛异常时，D 的已完成标记和联动记录也必须恢复。
+            offers.put(offer.rewardId(), offer);
+            selections.remove(offer.offerId());
+            synergies = before;
+            rollback(batches, failure);
+            throw failure;
         }
-        SynergyType pair = card.synergyType();
-        if (!card.supports(target) || (pair != null && pair != synergies.pending(target))) {
-            return new ActionResult(false, "Card no longer eligible");
+        synergies = before;
+        rollback(batches, new IllegalStateException(result.reason()));
+        return result;
+    }
+
+    private ActionResult prepareAndApply(List<StrategyApplication> chosen, List<PreparedStrategyBatch> batches) {
+        for (StrategyBatchPreparer module : List.of(prepareB, prepareC)) {
+            StrategyPreparation preparation = module.prepareStrategyBatch(chosen);
+            if (!preparation.success()) {
+                return new ActionResult(false, preparation.reason());
+            }
+            batches.add(preparation.batch());
         }
-        if (!commitSelection.test(card, target)) {
-            return new ActionResult(false, "Selection not committed");
-        }
-        offers.put(offer.rewardId(), new StrategyOffer(offer.offerId(), offer.rewardId(), offer.source(),
-            offer.targetWeapon(), offer.cards(), OfferStatus.COMPLETED, offer.guaranteedSynergy()));
-        if (pair != null) {
-            synergies.acquire(pair);
+        for (PreparedStrategyBatch batch : batches) {
+            ActionResult result = batch.apply();
+            if (!result.success()) {
+                return result;
+            }
         }
         return new ActionResult(true, "");
+    }
+
+    private void rollback(List<PreparedStrategyBatch> batches, Throwable failure) {
+        IllegalStateException incomplete = null;
+        for (int i = batches.size() - 1; i >= 0; i--) {
+            try {
+                batches.get(i).rollback();
+            } catch (RuntimeException | Error error) {
+                if (incomplete == null) {
+                    incomplete = new IllegalStateException("Strategy rollback failed", failure);
+                }
+                incomplete.addSuppressed(error);
+            }
+        }
+        if (incomplete != null) {
+            rollbackFailed = true;
+            throw incomplete;
+        }
     }
 }
