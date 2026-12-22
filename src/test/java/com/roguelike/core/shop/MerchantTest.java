@@ -80,6 +80,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             layouts.add(RoomGraph.load(Path.of(args[0], "src/test/resources/dungeon/preview/stage-" + i + ".properties")));
         }
         DungeonMap map = testMap(layouts);
+        new MerchantTest(map, true).testStrategies();
         new MerchantTest(map).testCatalog();
         new MerchantTest(map).testPotions();
         new MerchantTest(map).testStrategies();
@@ -123,6 +124,10 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     }
 
     private MerchantTest(DungeonMap map) {
+        this(map, false);
+    }
+
+    private MerchantTest(DungeonMap map, boolean testForeign) {
         dungeon = new DungeonRuntime(map);
         List<StrategyCard> definitions = new ArrayList<>();
         for (int i = 1; i <= 5; i++) {
@@ -150,6 +155,17 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             new Item("blue", 4, Kind.MANA, new BigDecimal("1.25"), null),
             new Item("common", 5, Kind.STRATEGY, null, "u1"),
             new Item("attribute", 5, Kind.STRATEGY, null, "fire")));
+        if (testForeign) {
+            var foreign = new StrategyOfferGenerator(cards, new DungeonRuntime(map), () -> SWORD,
+                id -> false, new Random(12));
+            try {
+                new ShopAndSmithService(dungeon, new UpgradeCatalog(List.of()), this, this,
+                    () -> {}, items, this, foreign, encounter);
+                throw new AssertionError("Accepted foreign generator");
+            } catch (IllegalArgumentException expected) {
+                check(gold == 10 && effects.isEmpty(), "Foreign assembly changed state");
+            }
+        }
         shop = new ShopAndSmithService(dungeon, new UpgradeCatalog(List.of()), this, this,
             () -> {}, items, this, strategies, encounter);
     }

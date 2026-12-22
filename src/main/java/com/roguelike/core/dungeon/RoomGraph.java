@@ -14,7 +14,10 @@ import java.util.Properties;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 
 /** 显式提供坐标和无向连接；本类不会自动补边或猜测正式布局。 */
 public final class RoomGraph {
@@ -33,10 +36,33 @@ public final class RoomGraph {
 
     /** 加载 UTF-8 Properties：rooms=id:x:y;...，edges=from:to;...。 */
     public static RoomGraph load(Path path) throws IOException {
-        Properties data = new Properties();
         try (Reader reader = Files.newBufferedReader(path)) {
-            data.load(reader);
+            return parse(reader);
         }
+    }
+
+    /** 从类路径加载同一预设的三个小层，兼容资源目录和 JAR。 */
+    public static List<RoomGraph> loadPreset(String name) throws IOException {
+        if (name == null || !name.matches("[a-z0-9][a-z0-9_-]*")) {
+            throw new IllegalArgumentException("Invalid preset name");
+        }
+        List<RoomGraph> stages = new ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            String path = "/dungeon/layouts/" + name + "/stage-" + i + ".properties";
+            InputStream input = RoomGraph.class.getResourceAsStream(path);
+            if (input == null) throw new IOException("Missing layout: " + path);
+            try (Reader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
+                RoomGraph graph = parse(reader);
+                graph.validateStage();
+                stages.add(graph);
+            }
+        }
+        return List.copyOf(stages);
+    }
+
+    private static RoomGraph parse(Reader reader) throws IOException {
+        Properties data = new Properties();
+        data.load(reader);
         if (!data.stringPropertyNames().equals(Set.of("rooms", "edges"))) {
             throw new IllegalArgumentException("Layout requires exactly rooms and edges properties");
         }

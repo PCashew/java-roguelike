@@ -13,17 +13,19 @@ import java.util.Random;
 /** 只读取地图的控制台工具；不驱动游戏或修改拓扑。 */
 public final class DungeonPreview {
     public static void main(String[] args) {
-        if (args.length != 3 && args.length != 4) {
+        if (args.length == 0 || args.length > 4) {
+            System.err.println("Usage: DungeonPreview <preset> [seed]");
             System.err.println("Usage: DungeonPreview <stage1.properties> <stage2.properties> <stage3.properties> [seed]");
             System.exit(2);
             return;
         }
         try {
-            List<RoomGraph> layouts = new ArrayList<>();
-            for (int i = 0; i < 3; i++) {
-                layouts.add(RoomGraph.load(Path.of(args[i])));
-            }
-            long seed = args.length == 4 ? Long.parseLong(args[3]) : 0;
+            boolean preset = args.length <= 2;
+            List<RoomGraph> layouts = preset ? RoomGraph.loadPreset(args[0])
+                : List.of(RoomGraph.load(Path.of(args[0])), RoomGraph.load(Path.of(args[1])),
+                    RoomGraph.load(Path.of(args[2])));
+            int seedIndex = preset ? 1 : 3;
+            long seed = args.length > seedIndex ? Long.parseLong(args[seedIndex]) : 0;
             DungeonMap map = new DungeonGenerator().generate(layouts, new Random(seed));
             System.out.println("Seed: " + seed);
             System.out.print(render(map));

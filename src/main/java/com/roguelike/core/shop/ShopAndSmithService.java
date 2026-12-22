@@ -228,6 +228,10 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     @Override
     public ActionResult commitBlacksmithCart() {
         if (!available() || cart.isEmpty()) return failure("No available order");
+        return dungeon.duringSmithCommit(this::commitOrder);
+    }
+
+    private ActionResult commitOrder() {
         busy = true;
         try {
             List<UpgradeRequest> order = cart;

@@ -48,6 +48,7 @@ final class MerchantService {
         this.catalog = Objects.requireNonNull(catalog);
         this.resources = Objects.requireNonNull(resources);
         this.strategies = Objects.requireNonNull(strategies);
+        strategies.requireSameRun(dungeon);
         dungeon.bindMerchant(encounter::started, () -> finishing, () -> starting);
     }
 

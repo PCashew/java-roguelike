@@ -277,11 +277,19 @@ public final class BlacksmithTest {
 
     private void testStaleEvent() {
         order();
-        // 模拟外部绕开服务，直接提前结束地图事件。旧订单不能再交给 C。
-        account.beforeSpend = () -> check(dungeon.onRoomEventCompleted(SMITH, RoomEventType.SMITH).success(),
-            "External event setup");
-        check(!shop.commitBlacksmithCart().success(), "Applied after event completion");
-        check(weapons.calls == 0 && account.debits == 0, "Billed stale event");
+        account.beforeSpend = () -> {
+            check(!dungeon.onRoomEventCompleted(SMITH, RoomEventType.SMITH).success(), "Early completion");
+            check(!dungeon.enterRoom(ENTRY).success(), "Left during payment");
+        };
+        account.balance = 0;
+        check(!shop.commitBlacksmithCart().success(), "Paid without gold");
+        check(weapons.calls == 0 && account.debits == 0 && shop.getCartItems().size() == 2, "Lost cart");
+        account.balance = 18;
+        check(shop.commitBlacksmithCart().success(), "Payment should succeed");
+        check(weapons.calls == 1 && account.debits == 1 && !dungeon.getState(SMITH).completed(), "Early finish");
+        check(shop.finishBlacksmith().success(), "Normal finish");
+
+        // 正式结束后重新交互不能复用旧订单。
         check(shop.openBlacksmith(BOW).success() && shop.getCartItems().isEmpty(), "Reused stale cart");
         check(shop.finishBlacksmith().success(), "Repeated room completion");
     }
@@ -352,6 +360,9 @@ public final class BlacksmithTest {
         weapons.onPreview = this::endEvent;
         check(shop.getBlacksmithPreview() == null, "Payable preview escaped after event completion");
         check(!shop.commitBlacksmithCart().success() && account.calls == 0, "Expired preview reached payment");
+        check(weapons.calls == 0 && account.debits == 0, "Billed stale event");
+        check(shop.openBlacksmith(BOW).success() && shop.getCartItems().isEmpty(), "Reused expired order");
+        check(shop.finishBlacksmith().success(), "Finish after expired order");
     }
 
     private void testVisitChangeDuringBalanceQuery() {

@@ -97,10 +97,19 @@ public final class StrategyOfferGenerator {
         }
     }
 
+    public void requireSameRun(DungeonRuntime run) {
+        if (run != dungeon) throw new IllegalArgumentException("Different dungeon run");
+    }
+
+    /** 清场前只检查登记通道，房间完成和金币到账仍在实际登记时核验。 */
+    public boolean canRegisterEliteReward() {
+        checkRollbackState();
+        return !selecting && dungeon.rewardFailure() == null;
+    }
+
     /** 正常重复登记返回原编号。提交及回滚期间拒绝登记，不写入奖励表。 */
     public String registerCurrentEliteReward() {
-        checkRollbackState();
-        if (selecting) {
+        if (!canRegisterEliteReward()) {
             return null;
         }
         RoomRef room = dungeon.getCurrentRoomRef();
@@ -109,6 +118,17 @@ public final class StrategyOfferGenerator {
             return null;
         }
         return eliteRewards.computeIfAbsent(room, key -> "elite/" + UUID.randomUUID());
+    }
+
+    /** 只读查询，不打开候选，也不为其他局返回奖励。 */
+    public Map<RoomRef, String> pendingEliteRewards(DungeonRuntime run) {
+        requireSameRun(run);
+        Map<RoomRef, String> pending = new HashMap<>();
+        eliteRewards.forEach((room, id) -> {
+            StrategyOffer offer = offers.get(id);
+            if (offer == null || offer.status() == OfferStatus.OFFERED) pending.put(room, id);
+        });
+        return Map.copyOf(pending);
     }
 
     public StrategyOffer drawPentagramFive(String rewardId) {
