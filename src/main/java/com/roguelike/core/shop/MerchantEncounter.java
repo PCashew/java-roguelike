@@ -26,6 +26,10 @@ public final class MerchantEncounter {
     private RoomRef room;
     private String id;
 
+    public MerchantEncounter(DungeonRuntime dungeon, World world) {
+        this(dungeon, world, 100);
+    }
+
     public MerchantEncounter(DungeonRuntime dungeon, World world, int goldAmount) {
         if (goldAmount < 0) throw new IllegalArgumentException("Negative gold");
         this.goldAmount = goldAmount;

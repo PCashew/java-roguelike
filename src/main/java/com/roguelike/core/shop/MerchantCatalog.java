@@ -4,15 +4,21 @@ import com.roguelike.core.dungeon.StrategyCard;
 import com.roguelike.core.strategy.StrategyApplication;
 import com.roguelike.core.strategy.StrategyCatalog;
 import com.roguelike.core.strategy.StrategyCategory;
+import com.roguelike.core.strategy.StrategyOfferGenerator;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Random;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** 单价、剂量、在售商品由外部配置。策略只引用统一目录中的 ID。 */
+/** 正式货架按房间生成，固定商品列表供自定义测试使用。药水 amount 表示最大资源的比例。 */
 public final class MerchantCatalog {
     public enum Kind { HP, MANA, STRATEGY }
+
+    static final BigDecimal HP_RATE = new BigDecimal("0.30");
+    static final BigDecimal MANA_RATE = new BigDecimal("0.50");
 
     public record Item(String itemId, int price, Kind kind, BigDecimal amount, String cardId) {
         public Item {
@@ -31,8 +37,51 @@ public final class MerchantCatalog {
 
     private final Map<String, Item> items = new LinkedHashMap<>();
     private final StrategyCatalog cards;
+    private final Random random;
+
+    public static MerchantCatalog standard(StrategyCatalog cards, Random random) {
+        return new MerchantCatalog(cards, Objects.requireNonNull(random), List.of());
+    }
+
+    void verify(StrategyOfferGenerator strategies) {
+        strategies.requireCatalog(cards);
+    }
+
+    // 空位用 null 表示，只保留在内部数组中。
+    Item[] generate(StrategyOfferGenerator strategies) {
+        if (random == null) return items.values().toArray(Item[]::new);
+        Item[] slots = new Item[6];
+        slots[0] = new Item("HP01", 20, Kind.HP, HP_RATE, null);
+        slots[1] = new Item("MP01", 15, Kind.MANA, MANA_RATE, null);
+        var common = pool(StrategyCategory.UNIVERSAL, strategies);
+        var attributes = pool(StrategyCategory.ATTRIBUTE, strategies);
+        for (int index = 2; index < slots.length; index++) {
+            var pool = index >= 4 && !attributes.isEmpty() ? attributes : common;
+            if (pool.isEmpty()) continue;
+            StrategyCard card = StrategyOfferGenerator.takeWeighted(pool, random);
+            int price = switch (card.rarity()) {
+                case 1 -> 25;
+                case 2 -> 40;
+                case 3 -> 60;
+                default -> throw new IllegalArgumentException(card.id());
+            };
+            slots[index] = new Item(card.id(), price, Kind.STRATEGY, null, card.id());
+        }
+        return slots;
+    }
+
+    private List<StrategyCard> pool(StrategyCategory category, StrategyOfferGenerator strategies) {
+        var pool = new ArrayList<>(cards.findByCategory(category));
+        pool.removeIf(card -> !strategies.canSell(card));
+        return pool;
+    }
 
     public MerchantCatalog(StrategyCatalog cards, List<Item> definitions) {
+        this(cards, null, definitions);
+    }
+
+    private MerchantCatalog(StrategyCatalog cards, Random random, List<Item> definitions) {
+        this.random = random;
         this.cards = Objects.requireNonNull(cards);
         for (Item item : definitions) {
             if (items.putIfAbsent(item.itemId(), item) != null) {
@@ -50,10 +99,6 @@ public final class MerchantCatalog {
 
     public List<Item> items() {
         return List.copyOf(items.values());
-    }
-
-    Item find(String id) {
-        return items.get(id);
     }
 
     StrategyCard card(Item item) {

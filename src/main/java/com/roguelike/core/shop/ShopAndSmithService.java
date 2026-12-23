@@ -37,6 +37,7 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     }
 
     public interface MerchantResources {
+        PlayerResourceSnapshot getResourceSnapshot();
         void restoreHp(BigDecimal amount);
         void restoreMana(BigDecimal amount);
     }
@@ -319,6 +320,21 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     }
 
     @Override
+    public int getPotionCount(MerchantCatalog.Kind kind) {
+        return merchant == null ? 0 : merchant.potionCount(kind);
+    }
+
+    @Override
+    public ActionResult usePotion(MerchantCatalog.Kind kind) {
+        return merchantConnected() ? merchant.usePotion(kind) : failure("Potion unavailable");
+    }
+
+    @Override
+    public List<MerchantSlot> getMerchantShelf() {
+        return merchantConnected() ? merchant.shelf() : List.of();
+    }
+
+    @Override
     public MerchantStatus getMerchantStatus() {
         return merchant == null ? new MerchantStatus(null, MerchantState.CLOSED, 0, false, false, null)
             : merchant.status();
@@ -333,6 +349,12 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     public PurchaseState tryBuyMerchantItem(String itemId, String requestId) {
         return merchant != null && requestId != null
             ? merchant.buy(itemId, requestId, merchantConnected()) : PurchaseState.UNAVAILABLE;
+    }
+
+    @Override
+    public PurchaseState buyMerchantSlot(MerchantSlot slot, String requestId) {
+        if (merchant == null || requestId == null || slot == null || slot.item() == null) return PurchaseState.UNAVAILABLE;
+        return merchant.buy(slot.item().itemId(), requestId, merchantConnected() && merchant.matches(slot));
     }
 
     @Override

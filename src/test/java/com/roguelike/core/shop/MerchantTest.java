@@ -53,6 +53,8 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     private int gold = 10;
     private int debits;
     private int refreshes;
+    private BigDecimal maxHp = BigDecimal.TEN;
+    private BigDecimal maxMana = BigDecimal.TEN;
     private BigDecimal hp = BigDecimal.ZERO;
     private BigDecimal mana = BigDecimal.ZERO;
     private BooleanSupplier savedAction;
@@ -93,10 +95,21 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         }
         DungeonMap route = new DungeonGenerator().generate(RoomGraph.loadPreset("route-a"), new Random(750));
         new MerchantTest(route, false, true).testStaleFive();
+        new MerchantTest(map, false, true, new Random(84)).testShelf(map);
+        new MerchantTest(map, false, true, new Random(84)).testFormalBattle();
+        Random interrupted = new Random(84) {
+            private int calls;
+            @Override public int nextInt(int bound) {
+                if (++calls == 2) throw new IllegalStateException("Interrupted shelf");
+                return super.nextInt(bound);
+            }
+        };
+        new MerchantTest(map, false, true, interrupted).testShelfRetry();
         new MerchantTest(map).testCatalog();
         new MerchantTest(map).testPotions();
         new MerchantTest(map).testStrategies();
         new MerchantTest(map).testPaymentGuards();
+        new MerchantTest(twoShops, false, true, new Random(84)).testStock();
         new MerchantTest(twoShops).testPendingDrops();
         new MerchantTest(map).testSpawnException();
         new MerchantTest(map).testLostResponse();
@@ -143,6 +156,10 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     }
 
     private MerchantTest(DungeonMap map, boolean testForeign, boolean standard) {
+        this(map, testForeign, standard, null);
+    }
+
+    private MerchantTest(DungeonMap map, boolean testForeign, boolean standard, Random shelfRandom) {
         dungeon = new DungeonRuntime(map);
         List<StrategyCard> definitions = new ArrayList<>();
         for (int i = 1; i <= 5; i++) {
@@ -155,7 +172,8 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         definitions.add(card("weapon", StrategyCategory.WEAPON));
         cards = standard ? StrategyCatalog.standard() : new StrategyCatalog(definitions, List.of("u1", "u2", "u3", "u4", "u5"),
             List.of("m3", "m1", "m4", "m5", "m2"));
-        MerchantEncounter encounter = new MerchantEncounter(dungeon, this, 123);
+        MerchantEncounter encounter = shelfRandom == null ? new MerchantEncounter(dungeon, this, 123)
+            : new MerchantEncounter(dungeon, this);
         strategies = new StrategyOfferGenerator(cards, dungeon, () -> {
             if (failWeapon) throw new IllegalStateException("Weapon unavailable");
             return SWORD;
@@ -170,10 +188,11 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             List.of("U01", "U05", "U08", "P02", "F02", "E01").stream()
                 .map(id -> new Item(id, 60, Kind.STRATEGY, null, id)).toList())
             : new MerchantCatalog(cards, List.of(
-            new Item("red", 6, Kind.HP, new BigDecimal("2.35"), null),
-            new Item("blue", 4, Kind.MANA, new BigDecimal("1.25"), null),
+            new Item("red", 6, Kind.HP, MerchantCatalog.HP_RATE, null),
+            new Item("blue", 4, Kind.MANA, MerchantCatalog.MANA_RATE, null),
             new Item("common", 5, Kind.STRATEGY, null, "u1"),
             new Item("attribute", 5, Kind.STRATEGY, null, "fire")));
+        if (shelfRandom != null) items = MerchantCatalog.standard(cards, shelfRandom);
         if (testForeign) {
             var foreign = new StrategyOfferGenerator(cards, new DungeonRuntime(map), () -> SWORD,
                 id -> false, new Random(12));
@@ -208,6 +227,138 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         return shop.tryBuyMerchantItem(id);
     }
 
+    private void testShelfRetry() {
+        throwsState(this::enterShop);
+        var failed = dungeon.getState(SHOP);
+        System.out.println("FIX-21 opened=" + failed.eventOpened() + " visible=" + shop.getMerchantStatus().visible()
+            + " shelf=" + shop.getMerchantShelf().size() + " completed=" + failed.eventCompleted());
+        check(!failed.eventOpened() && !failed.eventCompleted() && !shop.getMerchantStatus().visible(),
+            "Failed generation opened map event");
+        check(shop.getMerchantShelf().isEmpty() && buy("HP01") == UNAVAILABLE, "Partial shelf published");
+        check(shop.openMerchant(SHOP).success() && shop.getMerchantShelf().size() == 6, "Retry generation");
+        check(dungeon.getState(SHOP).eventOpened() && !dungeon.getState(SHOP).eventCompleted()
+            && shop.getMerchantStatus().visible() && shop.getMerchantShelf().getFirst().remaining() == 2,
+            "Retry should open once with full stock");
+    }
+
+    private void testFormalBattle() {
+        enterShop();
+        gold = 20;
+        var red = shop.getMerchantShelf().getFirst();
+        check(red.canBuy() && red.canAttemptPurchase(), "Affordable");
+        check(shop.buyMerchantSlot(red, "carry") == SUCCESS, "Carry one");
+        var poor = shop.getMerchantShelf();
+        check(poor.size() == 6 && poor.stream().allMatch(slot -> !slot.canBuy() && slot.canAttemptPurchase()),
+            "Only gold missing");
+        gold = 20;
+        check(shop.getMerchantShelf().getFirst().canBuy() && !poor.getFirst().canBuy(), "Balance refresh");
+        gold = 0;
+        for (int n = 1; n <= 5; n++) {
+            var result = shop.buyMerchantSlot(poor.get(1), "poor-" + n);
+            check(result == (n == 5 ? PROMPT_PROVOKE_BOSS : INSUFFICIENT_GOLD) && count() == n, "Valid click");
+        }
+        System.out.println("FIX-22 affordable=" + poor.stream().filter(MerchantSlot::canBuy).count()
+            + " clickable=" + poor.stream().filter(MerchantSlot::canAttemptPurchase).count() + " count=" + count());
+        check(shop.getMerchantShelf().stream().noneMatch(MerchantSlot::canAttemptPurchase), "Prompt paused");
+        check(shop.triggerMerchantBossFight().success(), "Fight");
+        var drops = shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(drops.goldAmount() == 100 && shop.getPotionCount(Kind.HP) == 1
+            && shop.getPotionCount(Kind.MANA) == 0, "Formal drops");
+    }
+
+    private void testStock() {
+        enterShop();
+        gold = 300;
+        var first = shop.getMerchantShelf();
+        var strategy = first.get(2);
+        rejectC = true;
+        check(shop.buyMerchantSlot(strategy, "reject") == UNAVAILABLE
+            && shop.getMerchantShelf().get(2).remaining() == 1 && gold == 300, "Failed sale");
+        rejectC = false;
+        check(shop.buyMerchantSlot(strategy, "accepted") == SUCCESS && buy(strategy.item().itemId()) == UNAVAILABLE
+            && shop.getMerchantShelf().get(2).remaining() == 0, "Single strategy");
+        hp = maxHp;
+        mana = maxMana;
+        check(buy("HP01") == SUCCESS && buy("HP01") == SUCCESS && buy("MP01") == SUCCESS, "Full reserves");
+        check(!shop.usePotion(Kind.HP).success() && !shop.usePotion(Kind.MANA).success()
+            && shop.getPotionCount(Kind.HP) == 2 && shop.getPotionCount(Kind.MANA) == 1, "Full resources");
+        mana = new BigDecimal("9.99");
+        check(shop.usePotion(Kind.MANA).success() && mana.compareTo(maxMana) == 0, "Blue cap");
+        int saved = gold;
+        check(buy("HP01") == UNAVAILABLE && gold == saved && count() == 0, "Sold out");
+        check(!shop.getMerchantShelf().getFirst().canAttemptPurchase()
+            && shop.buyMerchantSlot(first.getFirst(), "sold") == UNAVAILABLE && count() == 0, "Old enabled slot");
+        mana = BigDecimal.ZERO;
+        check(buy("MP01") == SUCCESS && shop.usePotion(Kind.MANA).success()
+            && buy("MP01") == UNAVAILABLE && shop.getMerchantShelf().get(1).remaining() == 0, "No restock");
+        saved = gold;
+        check(shop.finishMerchant().success(), "Finish");
+        roundTrip();
+        check(shop.openMerchant(SHOP).success() && shop.getMerchantShelf().get(0).remaining() == 0
+            && shop.getMerchantShelf().get(2).item().equals(strategy.item()), "Visit preserves shelf");
+        check(shop.buyMerchantSlot(first.get(1), "stale") == UNAVAILABLE && gold == saved, "Old visit");
+        check(shop.finishMerchant().success() && dungeon.enterRoom(FINAL).success()
+            && shop.openMerchant(FINAL).success() && shop.getMerchantShelf().get(0).remaining() == 2,
+            "Independent second stock");
+        check(buy("HP01") == UNAVAILABLE && gold == saved && count() == 0
+            && shop.getMerchantShelf().get(0).reason().equals("背包已满"), "Bag capacity");
+        check(!shop.getMerchantShelf().getFirst().canAttemptPurchase(), "Bag full still clickable");
+        hp = new BigDecimal("9.999");
+        check(shop.usePotion(Kind.HP).success() && hp.compareTo(maxHp) == 0
+            && shop.getPotionCount(Kind.HP) == 1, "Red cap");
+        check(buy("HP01") == SUCCESS && shop.getPotionCount(Kind.HP) == 2
+            && shop.getMerchantShelf().get(0).remaining() == 1, "Second store refill");
+    }
+
+    private void testShelf(DungeonMap map) {
+        gold = 200;
+        enterShop();
+        var shelf = shop.getMerchantShelf();
+        check(shelf.size() == 6 && shelf.get(0).item().itemId().equals("HP01")
+            && shelf.get(0).item().price() == 20 && shelf.get(1).item().itemId().equals("MP01")
+            && shelf.get(1).item().price() == 15, "Potion slots");
+        check(shelf.stream().map(slot -> slot.item().itemId()).distinct().count() == 6, "Unique shelf");
+        for (int n = 2; n < 6; n++) {
+            var slot = shelf.get(n);
+            var card = slot.card();
+            check(slot.position() == n + 1 && card.category() == (n < 4
+                ? StrategyCategory.UNIVERSAL : StrategyCategory.ATTRIBUTE) && card.synergyType() == null
+                && slot.item().price() == List.of(0, 25, 40, 60).get(card.rarity()), "Category and price");
+            check(card.elementType() == null || card.elementType() == ElementType.POISON
+                || card.elementType() == ElementType.FIRE, "Actual element");
+        }
+        shop.closeMerchant();
+        check(shop.openMerchant(SHOP).success() && shop.getMerchantShelf().equals(shelf), "Hidden reroll");
+        check(shop.openMerchant(SHOP).success() && shop.getMerchantShelf().equals(shelf), "Reopen");
+        check(buy("E02") == INVALID_ITEM && count() == 0, "Not stocked");
+        var fresh = new MerchantTest(map, false, true, new Random(84));
+        fresh.gold = gold;
+        fresh.enterShop();
+        check(fresh.shop.getMerchantShelf().equals(shelf), "Seed replay");
+        try {
+            shelf.clear();
+            throw new AssertionError("Mutable shelf");
+        } catch (UnsupportedOperationException expected) {
+            check(shelf.size() == 6, "Snapshot");
+        }
+        check(buy("HP01") == SUCCESS && fresh.shop.getPotionCount(Kind.HP) == 0
+            && fresh.shop.getMerchantShelf().get(0).remaining() == 2 && shelf.get(0).remaining() == 2, "Run isolation");
+        secondary = false;
+        check(shop.getMerchantShelf().stream().map(MerchantSlot::item).toList()
+            .equals(shelf.stream().map(MerchantSlot::item).toList()), "Changed inscriptions rerolled shelf");
+        secondary = true;
+        var empty = new StrategyCatalog(List.of(), List.of(), List.of());
+        check(MerchantCatalog.standard(empty, new Random(1)).generate(strategies)[2] == null, "Empty slot");
+        var blank = new MerchantSlot(SHOP, dungeon.getRoomVisitId(), 3, null, "", null, 0, "空位");
+        check(!blank.canBuy() && !blank.canAttemptPurchase() && shop.buyMerchantSlot(blank, "blank") == UNAVAILABLE
+            && count() == 0, "Blank slot clickable");
+        var noSlots = new StrategyOfferGenerator(cards, new DungeonRuntime(map), () -> SWORD,
+            id -> false, new Random(1));
+        var fallback = MerchantCatalog.standard(cards, new Random(1)).generate(noSlots);
+        check(fallback[4].cardId().startsWith("U") && fallback[5].cardId().startsWith("U")
+            && !fallback[4].equals(fallback[5]), "Common fallback");
+    }
+
     private void testCatalog() {
         for (String id : List.of("weapon", "pair", "challenge", "m1", "missing")) {
             try {
@@ -231,7 +382,15 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         check(shop.tryBuyMerchantItem("blue", "click1") == UNAVAILABLE, "Conflicting request");
         check(buy("blue") == SUCCESS && gold == 0 && debits == 2, "Exact payment");
         check(buy("blue") == INSUFFICIENT_GOLD && debits == 2, "Insufficient");
-        check(hp.equals(new BigDecimal("2.35")) && mana.equals(new BigDecimal("1.25")), "Potion amount");
+        check(hp.signum() == 0 && mana.signum() == 0 && shop.getPotionCount(Kind.HP) == 1
+            && shop.getPotionCount(Kind.MANA) == 1, "Only stored");
+        maxHp = new BigDecimal("10.25");
+        maxMana = new BigDecimal("11.75");
+        onHeal = () -> check(!shop.usePotion(Kind.HP).success() && !shop.usePotion(Kind.MANA).success(),
+            "Nested use");
+        check(shop.usePotion(Kind.HP).success() && hp.compareTo(new BigDecimal("3.075")) == 0, "Red precision");
+        check(shop.usePotion(Kind.MANA).success() && mana.compareTo(new BigDecimal("5.875")) == 0, "Blue precision");
+        check(!shop.usePotion(Kind.HP).success() && !shop.usePotion(Kind.MANA).success(), "Empty bag");
     }
 
     private void testLimits() {
@@ -248,7 +407,11 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         for (String id : List.of("U01", "U05", "U08")) {
             int cap = id.equals("U01") ? 3 : id.equals("U05") ? 2 : 1;
             for (int n = 1; n <= cap; n++) {
-                check(buy(id) == SUCCESS && strategies.getAcquiredCount(id) == n
+                // 先模拟其他来源的成功提交，最后一份走实际单店付款。
+                boolean acquired = n == cap ? buy(id) == SUCCESS
+                    : strategies.submitMerchantStrategy(new MerchantCatalog.StrategySale(
+                        strategies.merchantSelection(cards.getById(id)))).success();
+                check(acquired && strategies.getAcquiredCount(id) == n
                     && strategies.getRemainingCount(id) == cap - n, "Count " + id);
             }
             int before = gold;
@@ -259,6 +422,9 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         check(!strategies.selectStrategyCard(eliteOffer.offerId(), "U08").success(), "Shop then elite");
         check(strategies.selectStrategyCard(eliteOffer.offerId(), "P02").success()
             && buy("P02") == UNAVAILABLE && count() == 0, "Elite then shop");
+        var capped = shop.getMerchantShelf().stream().filter(slot -> slot.item().itemId().equals("P02"))
+            .findFirst().orElseThrow();
+        check(!capped.canBuy() && !capped.canAttemptPurchase() && capped.remaining() == 1, "Global cap");
         check(buy("F02") == INSUFFICIENT_GOLD && strategies.getAcquiredCount("F02") == 0, "Poor");
     }
 
@@ -374,6 +540,14 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         throwsState(() -> buy("common"));
         check(gold == 10 && effects.isEmpty(), "Refresh leaked effect");
         failRefresh = false;
+        beforeSpend = () -> secondary = false;
+        check(buy("attribute") == UNAVAILABLE && gold == 10 && count() == 0
+            && shop.getMerchantShelf().get(3).remaining() == 1, "Lost fire before callback");
+        var lost = shop.getMerchantShelf().get(3);
+        check(!lost.canBuy() && !lost.canAttemptPurchase() && shop.buyMerchantSlot(lost, "lost") == UNAVAILABLE
+            && count() == 0, "Invalid element clickable");
+        secondary = true;
+        beforeSpend = () -> {};
         check(buy("attribute") == SUCCESS && buy("common") == SUCCESS, "Strategy purchase");
         check(effects.equals(List.of("fire", "u1")) && gold == 0 && refreshes == 2, "Wrong effects");
         check(strategies.drawPentagramFive(eliteOffer.rewardId()) == eliteOffer, "Lost elite offer");
@@ -384,7 +558,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     private void testPaymentGuards() {
         enterShop();
         repeat = true;
-        onHeal = () -> {
+        beforeSpend = () -> {
             check(buy("blue") == UNAVAILABLE && !shop.finishMerchant().success(), "Nested purchase");
             shop.closeMerchant();
         };
@@ -488,7 +662,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
 
     private void testNestedReplay() {
         enterShop();
-        onHeal = () -> {
+        beforeSpend = () -> {
             check(shop.tryBuyMerchantItem("red", "outer") == UNAVAILABLE, "Same request reentry");
             check(shop.tryBuyMerchantItem("blue", "nested") == UNAVAILABLE, "Nested request");
         };
@@ -502,7 +676,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         afterSpend = () -> { throw new IllegalStateException("uncertain"); };
         throwsState(() -> buy("red"));
         check(buy("red") == UNAVAILABLE && !shop.finishMerchant().success(), "Uncertain payment replay");
-        check(hp.equals(new BigDecimal("2.35")), "Double grant");
+        check(hp.signum() == 0 && shop.getPotionCount(Kind.HP) == 0 && !savedAction.getAsBoolean(), "Double grant");
     }
 
     private void testBalanceAtPayment() {
@@ -515,8 +689,10 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     private void testRestoreException() {
         enterShop();
         onHeal = () -> { throw new IllegalStateException("after restore"); };
-        throwsState(() -> buy("red"));
-        check(buy("blue") == UNAVAILABLE && gold == 10 && hp.equals(new BigDecimal("2.35")), "Restore replay");
+        check(buy("red") == SUCCESS, "Buy before use");
+        throwsState(() -> shop.usePotion(Kind.HP));
+        check(!shop.usePotion(Kind.HP).success() && buy("blue") == UNAVAILABLE && gold == 4
+            && hp.compareTo(new BigDecimal("3")) == 0, "Restore replay");
         check(count() == 0 && !shop.finishMerchant().success(), "Unknown restore treated as a normal failure");
     }
 
@@ -656,6 +832,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             check(shop.onMerchantBossDefeated(fightId, null) == sent, "Death reentry changed bundle");
         };
         MerchantDropBundle drops = shop.onMerchantBossDefeated(fightId, SNAPSHOT);
+        check(shop.getPotionCount(Kind.HP) == 0 && shop.getPotionCount(Kind.MANA) == 0, "Drops entered bag");
         check(drops == sent && drops.goldAmount() == 123 && spawns == 1, "Incorrect drop");
         check(drops.healPerRedOrb().compareTo(new BigDecimal("2.3")) == 0, "Red precision");
         check(drops.manaPerBlueOrb().compareTo(new BigDecimal("1.3139")) == 0, "Blue precision");
@@ -671,6 +848,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             && !dungeon.getState(SHOP).rewardGranted() && gold == 0, "Wrong reward/room state");
         check(!shop.onMerchantBattleCleared(fightId).success(), "Duplicate clear");
         check(dungeon.enterRoom(FINAL).success() && shop.openMerchant(FINAL).success(), "Enter closed final");
+        check(shop.getMerchantShelf().isEmpty(), "Empty store has no shelf");
         check(shop.getMerchantStatus().shopsClosed() && count() == 0 && buy("blue") == SHOP_CLOSED, "Closed sale");
         check(dungeon.getState(FINAL).eventType() == RoomEventType.EMPTY_SHOP && !dungeon.isPortalOpen(),
             "Empty opening finished event");
@@ -803,6 +981,10 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         gold -= amount;
         debits++;
         return true;
+    }
+
+    @Override public PlayerResourceSnapshot getResourceSnapshot() {
+        return new PlayerResourceSnapshot(hp, maxHp, mana, maxMana);
     }
 
     @Override public void restoreHp(BigDecimal amount) { hp = hp.add(amount); onHeal.run(); }

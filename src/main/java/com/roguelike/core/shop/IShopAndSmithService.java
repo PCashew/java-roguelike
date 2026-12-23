@@ -23,8 +23,12 @@ public interface IShopAndSmithService {
 
     ActionResult openMerchant(RoomRef room);
     MerchantStatus getMerchantStatus();
+    List<MerchantSlot> getMerchantShelf();
+    int getPotionCount(MerchantCatalog.Kind kind);
+    ActionResult usePotion(MerchantCatalog.Kind kind);
     PurchaseState tryBuyMerchantItem(String itemId);
     PurchaseState tryBuyMerchantItem(String itemId, String requestId);
+    PurchaseState buyMerchantSlot(MerchantSlot slot, String requestId);
     void closeMerchant();
     ActionResult finishMerchant();
     void onMerchantRoomLeft(RoomRef room);

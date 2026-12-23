@@ -12,6 +12,10 @@ import com.roguelike.core.shop.ShopAndSmithService.MerchantResources;
 import com.roguelike.core.strategy.StrategyApplication;
 import com.roguelike.core.strategy.StrategyOffer;
 import com.roguelike.core.strategy.StrategyOfferGenerator;
+import java.math.BigDecimal;
+import java.util.EnumMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -26,6 +30,9 @@ final class MerchantService {
     private final StrategyOfferGenerator strategies;
     private final Map<String, Receipt> receipts = new HashMap<>();
     private final MerchantEncounter encounter;
+    private final Map<RoomRef, Item[]> shelves = new HashMap<>();
+    private final Map<RoomRef, Map<String, Integer>> sold = new HashMap<>();
+    private final Map<Kind, Integer> bag = new EnumMap<>(Kind.class);
     private int failures;
     private RoomRef room;
     private long visit;
@@ -49,6 +56,7 @@ final class MerchantService {
         this.resources = Objects.requireNonNull(resources);
         this.strategies = Objects.requireNonNull(strategies);
         strategies.requireSameRun(dungeon);
+        catalog.verify(strategies);
         dungeon.bindMerchant(encounter::started, () -> finishing, () -> starting);
     }
 
@@ -87,8 +95,24 @@ final class MerchantService {
         }
         forgetVisit();
         RoomEventType type = encounter.started() ? RoomEventType.EMPTY_SHOP : RoomEventType.SHOP;
+        long openingVisit = dungeon.getRoomVisitId();
+        Item[] generated = null;
+        if (type == RoomEventType.SHOP && !shelves.containsKey(here)) {
+            busy = true;
+            try {
+                generated = catalog.generate(strategies);
+            } finally {
+                busy = false;
+            }
+            if (openingVisit != dungeon.getRoomVisitId() || !here.equals(dungeon.getCurrentRoomRef())
+                || encounter.started()) return failure("Shop changed during generation");
+        }
         ActionResult opened = dungeon.onRoomEventOpened(here, type);
         if (opened.success()) {
+            if (generated != null) {
+                shelves.put(here, generated);
+                sold.put(here, new HashMap<>());
+            }
             room = here;
             visit = dungeon.getRoomVisitId();
             completedAtOpen = dungeon.getState(room).eventCompleted();
@@ -137,13 +161,67 @@ final class MerchantService {
         return result;
     }
 
+    private Item find(String id) {
+        for (Item item : shelves.get(room)) {
+            if (item != null && item.itemId().equals(id)) return item;
+        }
+        return null;
+    }
+
+    boolean matches(MerchantSlot slot) {
+        return trading() && room.equals(slot.room()) && visit == slot.visit() && find(slot.item().itemId()) == slot.item();
+    }
+
+    private boolean trading() {
+        return active() && visible && state == MerchantState.TRADING && !encounter.started();
+    }
+
+    List<MerchantSlot> shelf() {
+        if (blocked() || !active() || !visible || encounter.started()) return List.of();
+        busy = true;
+        try {
+            int balance = gold.getGold();
+            List<MerchantSlot> result = new ArrayList<>();
+            for (Item item : shelves.get(room)) {
+                int pos = result.size() + 1;
+                if (item == null) {
+                    result.add(new MerchantSlot(room, visit, pos, null, "", null, 0, "空位"));
+                    continue;
+                }
+                var card = catalog.card(item);
+                String name = card != null ? card.name() : item.kind() == Kind.HP ? "红色生命药水" : "蓝色法力药水";
+                String reason = "";
+                if (!trading()) reason = "暂停交易";
+                else if (remaining(item) == 0) reason = "售罄";
+                else if (potionCount(item.kind()) >= 2) reason = "背包已满";
+                else if (card != null && !strategies.canSell(card)) reason = "策略已达上限或刻印不适用";
+                boolean canAttempt = reason.isEmpty();
+                if (canAttempt && balance < item.price()) reason = "金币不足";
+                result.add(new MerchantSlot(room, visit, pos, item, name, card, remaining(item), reason, canAttempt));
+            }
+            return active() ? List.copyOf(result) : List.of();
+        } finally {
+            busy = false;
+        }
+    }
+
+    private int remaining(Item item) {
+        int limit = item.kind() == Kind.STRATEGY ? 1 : 2;
+        return limit - sold.get(room).getOrDefault(item.itemId(), 0);
+    }
+
+    private boolean available(Item item) {
+        return trading() && find(item.itemId()) == item && remaining(item) > 0 && potionCount(item.kind()) < 2;
+    }
+
     private PurchaseState click(String itemId) {
         if (blocked() || !active()) return PurchaseState.UNAVAILABLE;
         if (state == MerchantState.AWAITING_CONFIRMATION) return PurchaseState.AWAITING_CONFIRMATION;
         if (state != MerchantState.TRADING) return PurchaseState.SHOP_CLOSED;
         if (!visible) return PurchaseState.UNAVAILABLE;
-        Item item = catalog.find(itemId);
+        Item item = find(itemId);
         if (item == null) return PurchaseState.INVALID_ITEM;
+        if (!available(item)) return PurchaseState.UNAVAILABLE;
         busy = true;
         try {
             PurchaseState result = purchase(item);
@@ -242,7 +320,7 @@ final class MerchantService {
             if (selection == null) return PurchaseState.UNAVAILABLE;
         }
         int balance = gold.getGold();
-        if (!active()) return PurchaseState.UNAVAILABLE;
+        if (!available(item)) return PurchaseState.UNAVAILABLE;
         if (balance < item.price()) return insufficientGold(selection);
 
         Payment payment = new Payment(item, selection);
@@ -259,7 +337,11 @@ final class MerchantService {
             throw new IllegalStateException("Inconsistent merchant payment; stop this run");
         }
         uncertain = false;
-        if (paid) return PurchaseState.SUCCESS;
+        if (paid) {
+            if (item.kind() != Kind.STRATEGY) bag.merge(item.kind(), 1, Integer::sum);
+            sold.get(room).merge(item.itemId(), 1, Integer::sum);
+            return PurchaseState.SUCCESS;
+        }
         // A 最终验资时余额可能已变化。回调执行过的失败属于业务拒绝。
         if (!called && gold.getGold() < item.price() && active()) return insufficientGold(selection);
         return PurchaseState.UNAVAILABLE;
@@ -287,18 +369,41 @@ final class MerchantService {
         public boolean getAsBoolean() {
             if (closed) return false;
             closed = true;
-            if (!active()) return false;
+            if (gold.getGold() < item.price() || !available(item)) return false;
             if (item.kind() == Kind.STRATEGY) {
                 applied = strategies.submitMerchantStrategy(new MerchantCatalog.StrategySale(selection)).success();
             } else {
-                // 恢复接口没有撤销能力。抛异常时不能假定资源未写入。
-                uncertain = true;
-                if (item.kind() == Kind.HP) resources.restoreHp(item.amount());
-                else resources.restoreMana(item.amount());
+                // 药水在 A 确认扣款成功后与库存一起结算。
                 applied = true;
             }
             uncertain = applied;
             return applied;
+        }
+    }
+
+    int potionCount(Kind kind) {
+        return bag.getOrDefault(kind, 0);
+    }
+
+    ActionResult usePotion(Kind kind) {
+        if (blocked() || potionCount(kind) == 0) return failure("Potion unavailable");
+        busy = true;
+        try {
+            PlayerResourceSnapshot snapshot = resources.getResourceSnapshot();
+            boolean red = kind == Kind.HP;
+            BigDecimal max = red ? snapshot.maxHp() : snapshot.maxMana();
+            BigDecimal missing = max.subtract(red ? snapshot.hp() : snapshot.mana());
+            if (missing.signum() == 0) return failure("Resource full");
+            BigDecimal amount = max.multiply(red ? MerchantCatalog.HP_RATE : MerchantCatalog.MANA_RATE).min(missing);
+            // void 恢复抛错时写入结果未知，保持锁定，交给 A 停局核对。
+            uncertain = true;
+            if (red) resources.restoreHp(amount);
+            else resources.restoreMana(amount);
+            bag.put(kind, potionCount(kind) - 1);
+            uncertain = false;
+            return success();
+        } finally {
+            busy = false;
         }
     }
 

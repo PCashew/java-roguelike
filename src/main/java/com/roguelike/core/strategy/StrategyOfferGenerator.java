@@ -267,7 +267,7 @@ public final class StrategyOfferGenerator implements IStrategyService {
         };
     }
 
-    static StrategyCard takeWeighted(List<StrategyCard> pool, Random random) {
+    public static StrategyCard takeWeighted(List<StrategyCard> pool, Random random) {
         int total = 0;
         for (StrategyCard card : pool) total += weight(card);
         int roll = random.nextInt(total);
@@ -433,6 +433,15 @@ public final class StrategyOfferGenerator implements IStrategyService {
         WeaponKind kind = currentWeapon.get();
         if (kind == null || !card.supports(kind) || !eligible(card)) return null;
         return new StrategyApplication(card, card.effectScope() == EffectScope.WEAPON ? kind : null);
+    }
+
+    public void requireCatalog(StrategyCatalog expected) {
+        if (catalog != expected) throw new IllegalArgumentException("Different strategy catalog");
+    }
+
+    public boolean canSell(StrategyCard card) {
+        checkRunState();
+        return isMerchantCard(card) && eligible(card);
     }
 
     private boolean isMerchantCard(StrategyCard card) {

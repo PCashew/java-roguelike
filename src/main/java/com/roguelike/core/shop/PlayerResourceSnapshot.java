@@ -3,7 +3,7 @@ package com.roguelike.core.shop;
 import java.math.BigDecimal;
 import java.util.Objects;
 
-/** 由资源维护者在死亡瞬间采集。 */
+/** 由资源维护者在使用药水时或行商死亡瞬间采集。 */
 public record PlayerResourceSnapshot(BigDecimal hp, BigDecimal maxHp, BigDecimal mana, BigDecimal maxMana) {
     public PlayerResourceSnapshot {
         check(hp, maxHp);
