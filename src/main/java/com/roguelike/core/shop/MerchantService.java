@@ -243,7 +243,7 @@ final class MerchantService {
         }
         int balance = gold.getGold();
         if (!active()) return PurchaseState.UNAVAILABLE;
-        if (balance < item.price()) return PurchaseState.INSUFFICIENT_GOLD;
+        if (balance < item.price()) return insufficientGold(selection);
 
         Payment payment = new Payment(item, selection);
         boolean paid;
@@ -261,8 +261,14 @@ final class MerchantService {
         uncertain = false;
         if (paid) return PurchaseState.SUCCESS;
         // A 最终验资时余额可能已变化。回调执行过的失败属于业务拒绝。
-        if (!called && gold.getGold() < item.price() && active()) return PurchaseState.INSUFFICIENT_GOLD;
+        if (!called && gold.getGold() < item.price() && active()) return insufficientGold(selection);
         return PurchaseState.UNAVAILABLE;
+    }
+
+    // 验资期间可能已从精英奖励取得最后一份策略，或失去所需刻印。
+    private PurchaseState insufficientGold(StrategyApplication selection) {
+        if (selection != null && !strategies.isMerchantSelectionEligible(selection)) return PurchaseState.UNAVAILABLE;
+        return active() ? PurchaseState.INSUFFICIENT_GOLD : PurchaseState.UNAVAILABLE;
     }
 
     /** 同步、单次。A 返回后凭证立即失效。 */

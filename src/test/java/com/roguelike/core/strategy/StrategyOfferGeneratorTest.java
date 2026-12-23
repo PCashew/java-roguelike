@@ -2,7 +2,7 @@ package com.roguelike.core.strategy;
 
 import com.roguelike.core.common.ElementType;
 import com.roguelike.core.common.SynergyType;
-import com.roguelike.core.dungeon.DungeonGenerator;
+import com.roguelike.core.dungeon.StrategyTestMap;
 import com.roguelike.core.dungeon.DungeonMap;
 import com.roguelike.core.dungeon.DungeonRuntime;
 import com.roguelike.core.dungeon.RoomGraph;
@@ -18,7 +18,7 @@ import java.util.Set;
 
 /** 全部卡牌仅是自检数据，没有正式效果、权重或游戏数值。 */
 public final class StrategyOfferGeneratorTest {
-    private static final List<String> NORMAL = List.of("u1", "u2", "u3", "fire", "sword", "bow", "c1");
+    private static final List<String> NORMAL = List.of("u1", "u2", "u3", "u4", "sword", "bow", "fire");
     private static final List<String> MERCHANT = List.of("m5", "m2", "m1", "m4", "m3");
     private static int checks;
 
@@ -28,8 +28,9 @@ public final class StrategyOfferGeneratorTest {
         for (int stage = 1; stage <= 3; stage++) {
             layouts.add(RoomGraph.load(root.resolve("src/test/resources/dungeon/preview/stage-" + stage + ".properties")));
         }
-        DungeonMap map = new DungeonGenerator().generate(layouts, new Random(1));
+        DungeonMap map = StrategyTestMap.withTwoElites(layouts);
         StrategyCatalog catalog = testCatalog();
+        InscriptionSelectionTest.run(catalog);
         testRoomRewards(map, catalog);
         testShortPoolAndRetry(map);
         testMerchantAndChallenge(map, catalog);
@@ -38,6 +39,7 @@ public final class StrategyOfferGeneratorTest {
         testGenerationReentry(map, catalog);
         testGenerationRetry(map, catalog);
         testRandomPools(map, catalog);
+        StandardStrategyTest.run(map);
         SynergyTest.run(map, fixtures(), NORMAL, MERCHANT);
         StrategyBatchTest.run(map, fixtures(), NORMAL, MERCHANT);
         System.out.println("PASS: strategy offers, " + checks + " checks (100 seeds included).");
@@ -52,7 +54,7 @@ public final class StrategyOfferGeneratorTest {
 
     private static List<StrategyCard> fixtures() {
         List<StrategyCard> cards = new ArrayList<>();
-        for (int i = 1; i <= 3; i++) {
+        for (int i = 1; i <= 4; i++) {
             cards.add(card("u" + i, StrategyCategory.UNIVERSAL, null, null));
         }
         cards.add(card("fire", StrategyCategory.ATTRIBUTE, null, null));

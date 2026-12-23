@@ -22,16 +22,30 @@ public final class RouteATest {
         }
         Map<RoomType, Integer> expected = Map.of(RoomType.COMBAT, 8, RoomType.ELITE, 3,
             RoomType.SMITH, 2, RoomType.SHOP, 2, RoomType.REST, 2, RoomType.BOSS, 1);
-        for (int seed = 0; seed < 100; seed++) {
+        for (int seed = 0; seed < 1000; seed++) {
             DungeonMap map = new DungeonGenerator().generate(graphs, new Random(seed));
             Map<RoomType, Integer> counts = new EnumMap<>(RoomType.class);
             for (Room room : map.getRooms()) counts.merge(room.type(), 1, Integer::sum);
             check(counts.equals(expected) && map.getRooms().size() == 18);
             check(map.getRoom(3, 6).type() == RoomType.BOSS);
+            for (int stage = 1; stage <= 3; stage++) {
+                check(map.getRooms(stage).stream().filter(r -> r.type() == RoomType.ELITE).count() == 1);
+            }
+            for (RoomType type : List.of(RoomType.SMITH, RoomType.SHOP)) {
+                check(count(map, 3, type) == 1);
+                check(count(map, 1, type) + count(map, 2, type) == 1);
+            }
+            for (int stage = 1; stage <= 3; stage++) {
+                check(count(map, stage, RoomType.REST) <= 1);
+            }
             play(map, false);
             play(map, true);
         }
-        System.out.println("PASS: route-a, " + checks + " checks (100 seeds, 200 runs).");
+        System.out.println("PASS: route-a, " + checks + " checks (1000 seeds, 2000 runs).");
+    }
+
+    private static long count(DungeonMap map, int stage, RoomType type) {
+        return map.getRooms(stage).stream().filter(room -> room.type() == type).count();
     }
 
     // Expected positions and undirected neighbors from the approved Route-A layout.

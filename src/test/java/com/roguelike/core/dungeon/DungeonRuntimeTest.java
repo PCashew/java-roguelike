@@ -21,7 +21,7 @@ public final class DungeonRuntimeTest {
         for (int stage = 1; stage <= 3; stage++) {
             layouts.add(RoomGraph.load(root.resolve("src/test/resources/dungeon/preview/stage-" + stage + ".properties")));
         }
-        DungeonMap map = new DungeonGenerator().generate(layouts, new Random(42));
+        DungeonMap map = new DungeonGenerator().generate(layouts, new Random(750));
         testVisitsAndRewards(map);
         testEvents(map);
         for (int seed = 0; seed < 50; seed++) {

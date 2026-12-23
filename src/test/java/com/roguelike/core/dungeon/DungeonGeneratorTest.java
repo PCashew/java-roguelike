@@ -23,6 +23,8 @@ public final class DungeonGeneratorTest {
             RoomType.COMBAT, 8, RoomType.ELITE, 3, RoomType.SMITH, 2,
             RoomType.SHOP, 2, RoomType.REST, 2, RoomType.BOSS, 1
         );
+        Set<List<Integer>> specialStages = new HashSet<>();
+        Set<RoomRef> elitePositions = new HashSet<>();
         Set<List<Room>> distributions = new HashSet<>();
         for (int seed = 0; seed < 1000; seed++) {
             DungeonMap map = generator.generate(layouts, new Random(seed));
@@ -30,11 +32,16 @@ public final class DungeonGeneratorTest {
             Map<RoomType, Integer> counts = new EnumMap<>(RoomType.class);
             for (Room room : map.getRooms()) {
                 counts.merge(room.type(), 1, Integer::sum);
+                if (room.type() == RoomType.ELITE) {
+                    elitePositions.add(new RoomRef(room.stage(), room.roomIndex()));
+                }
                 RoomGraph.Position position = map.getGraph(room.stage()).getPosition(room.roomIndex());
                 check(room.x() == position.x() && room.y() == position.y(), "Coordinates changed");
             }
             check(counts.equals(expected), "Incorrect act-wide quotas");
             for (int stage = 1; stage <= 3; stage++) {
+                check(map.getRooms(stage).stream().filter(r -> r.type() == RoomType.ELITE).count() == 1,
+                    "Expected one elite per stage");
                 check(map.getRooms(stage).size() == 6, "Stage must have 6 rooms");
                 check(map.getEntrance(stage).type() == RoomType.COMBAT, "Entrance must be COMBAT");
                 check(map.getEntrance(stage).isEntrance(), "Entrance flag");
@@ -57,16 +64,32 @@ public final class DungeonGeneratorTest {
                 "Boss unreachable from final-stage entrance");
             check(map.getRooms().equals(generator.generate(layouts, new Random(seed)).getRooms()),
                 "Fixed seed must reproduce the same result");
+            // 固定按房型统计早期两店的所在层和没有休息房的小层。
+            int smith = 0;
+            int shop = 0;
+            int noRest = 0;
+            for (int stage = 1; stage <= 3; stage++) {
+                List<Room> rooms = map.getRooms(stage);
+                if (stage < 3 && rooms.stream().anyMatch(r -> r.type() == RoomType.SMITH)) smith = stage;
+                if (stage < 3 && rooms.stream().anyMatch(r -> r.type() == RoomType.SHOP)) shop = stage;
+                if (rooms.stream().noneMatch(r -> r.type() == RoomType.REST)) noRest = stage;
+            }
+            specialStages.add(List.of(smith, shop, noRest));
             distributions.add(map.getRooms());
         }
+        check(elitePositions.size() == 14, "Not all permitted elite positions were sampled");
         check(distributions.size() > 1, "Random allocation did not vary");
         check(distributions.stream().anyMatch(rooms -> rooms.get(5).type() == RoomType.SMITH),
-            "Stage 1 final room must participate in the shared pool");
+            "Stage 1 final room must allow a smith");
         check(distributions.stream().anyMatch(rooms -> rooms.get(11).type() == RoomType.SHOP),
-            "Stage 2 final room must participate in the shared pool");
-        check(distributions.stream().anyMatch(rooms -> rooms.subList(0, 6).stream()
-            .filter(r -> r.type() == RoomType.SMITH).count() == 2),
-            "Do not impose unrequested per-stage type quotas");
+            "Stage 2 final room must allow a shop");
+        for (int smith : List.of(1, 2)) {
+            for (int shop : List.of(1, 2)) {
+                for (int noRest : List.of(1, 2, 3)) {
+                    check(specialStages.contains(List.of(smith, shop, noRest)), "Missing legal stage combination");
+                }
+            }
+        }
 
         testInvalidLayouts(generator, layouts);
         testReadOnlyData(generator, layouts);

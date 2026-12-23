@@ -29,9 +29,16 @@ final class SynergyState {
         pending.putAll(original.pending);
     }
 
-    private SynergyType readPair(WeaponKind kind) {
+    SynergyType readPair(WeaponKind kind) {
         Objects.requireNonNull(kind, "kind");
         return SynergyType.resolve(inscription.apply(kind, 0), inscription.apply(kind, 1));
+    }
+
+    boolean hasElement(ElementType element) {
+        for (WeaponKind kind : WeaponKind.values()) {
+            if (inscription.apply(kind, 0) == element || inscription.apply(kind, 1) == element) return true;
+        }
+        return false;
     }
 
     void sync(WeaponKind kind) {

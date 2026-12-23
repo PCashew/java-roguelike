@@ -29,10 +29,17 @@ public final class DungeonRuntime {
     }
 
     private String merchantBattle;
+    private BooleanSupplier entranceReady;
     private BooleanSupplier merchantReady;
     private BooleanSupplier shopsClosed;
     private BooleanSupplier merchantFinishing;
     private BooleanSupplier merchantStarting;
+
+    /** 正式刻印流程每局绑定一次。独立地图不需要该依赖。 */
+    public void bindEntranceReady(BooleanSupplier ready) {
+        if (entranceReady != null) throw new IllegalStateException("Entrance check already connected");
+        entranceReady = Objects.requireNonNull(ready);
+    }
 
     /** 仅装配行商时启用业务校验，独立地图仍按房型和事件顺序运行。 */
     public void bindMerchant(BooleanSupplier closed, BooleanSupplier finishing, BooleanSupplier starting) {
@@ -111,6 +118,10 @@ public final class DungeonRuntime {
         Objects.requireNonNull(room, "room");
         if (!canUpdateCurrent(room) || !isCombat(getCurrentRoom().type())) {
             return failure("Not the active combat room");
+        }
+        if (room.roomIndex() == 1 && room.stage() <= 2 && entranceReady != null
+            && !entranceReady.getAsBoolean()) {
+            return failure("Entrance choices incomplete or failed");
         }
         RoomState state = getState(room);
         if (state.completed()) {

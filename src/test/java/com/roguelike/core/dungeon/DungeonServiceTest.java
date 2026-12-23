@@ -16,10 +16,13 @@ import java.util.List;
 import java.util.Random;
 
 public final class DungeonServiceTest {
+    // 前两层只有一间商店，传送门与首层异常结算分别使用两个真实布局。
+    private static final long SERVICE_SEED = 37; // 第二层 6 商店
+    private static final long SETTLEMENT_SEED = 750; // 首层 2 商店、4 休息、6 精英
     private static int checks;
 
     public static void main(String[] args) {
-        DungeonService service = new DungeonService("route-a", 42);
+        DungeonService service = new DungeonService("route-a", SERVICE_SEED);
         IDungeonService api = service;
         rejects(IllegalStateException.class, api::getSnapshot);
         api.initAct(1);
@@ -85,7 +88,7 @@ public final class DungeonServiceTest {
         }
         check(api.getSnapshot().actCompleted() && !api.isPortalOpen());
         check(start.pendingEliteRewards().isEmpty() && !start.actCompleted());
-        DungeonService fresh = new DungeonService("route-a", 42);
+        DungeonService fresh = new DungeonService("route-a", SERVICE_SEED);
         fresh.initAct(1);
         rejects(IllegalArgumentException.class, () -> fresh.bindRewards(grants::add, strategies));
         check(fresh.runtime() != service.runtime() && fresh.getSnapshot().states().equals(start.states()));
@@ -99,7 +102,7 @@ public final class DungeonServiceTest {
     private enum Scenario { LOST_RESPONSE, REGISTRATION_FAILURE, NESTED_CLEAR }
 
     private static void testSettlement(Scenario scenario) {
-        DungeonService service = new DungeonService("route-a", 42);
+        DungeonService service = new DungeonService("route-a", SETTLEMENT_SEED);
         service.initAct(1);
         DungeonRuntime run = service.runtime();
         RoomRef elite = new RoomRef(1, 6);

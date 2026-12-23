@@ -9,6 +9,7 @@ import com.roguelike.core.common.RoomType;
 import com.roguelike.core.common.SynergyType;
 import com.roguelike.core.dungeon.DungeonGenerator;
 import com.roguelike.core.dungeon.DungeonMap;
+import com.roguelike.core.dungeon.MerchantTestMap;
 import com.roguelike.core.dungeon.DungeonRuntime;
 import com.roguelike.core.dungeon.RoomEventType;
 import com.roguelike.core.dungeon.RoomGraph;
@@ -55,11 +56,13 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     private BigDecimal hp = BigDecimal.ZERO;
     private BigDecimal mana = BigDecimal.ZERO;
     private BooleanSupplier savedAction;
+    private Runnable onBalance = () -> {};
     private Runnable beforeSpend = () -> {};
     private Runnable afterSpend = () -> {};
     private Runnable onHeal = () -> {};
     private Runnable onApply = () -> {};
     private boolean repeat;
+    private boolean secondary = true;
     private boolean rejectC;
     private boolean failRefresh;
     private StrategyOffer eliteOffer;
@@ -80,18 +83,27 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
             layouts.add(RoomGraph.load(Path.of(args[0], "src/test/resources/dungeon/preview/stage-" + i + ".properties")));
         }
         DungeonMap map = testMap(layouts);
+        DungeonMap twoShops = MerchantTestMap.withFinalShop(map);
         new MerchantTest(map, true).testStrategies();
+        new MerchantTest(map, false, true).testLimits();
+        new MerchantTest(map, false, true).testLimitDuringPayment();
+        for (String id : List.of("U08", "F02")) {
+            new MerchantTest(map, false, true).testLostEligibility(id, false);
+            new MerchantTest(map, false, true).testLostEligibility(id, true);
+        }
+        DungeonMap route = new DungeonGenerator().generate(RoomGraph.loadPreset("route-a"), new Random(750));
+        new MerchantTest(route, false, true).testStaleFive();
         new MerchantTest(map).testCatalog();
         new MerchantTest(map).testPotions();
         new MerchantTest(map).testStrategies();
         new MerchantTest(map).testPaymentGuards();
-        new MerchantTest(map).testPendingDrops();
+        new MerchantTest(twoShops).testPendingDrops();
         new MerchantTest(map).testSpawnException();
         new MerchantTest(map).testLostResponse();
         new MerchantTest(map).testPromptGuard();
-        new MerchantTest(map).testEmptyGuard();
+        new MerchantTest(twoShops).testEmptyGuard();
         new MerchantTest(map).testPaymentGuard();
-        new MerchantTest(map).testClearGuard();
+        new MerchantTest(twoShops).testClearGuard();
         new MerchantTest(map).testHiddenReplay();
         new MerchantTest(map).testPromptReplay();
         new MerchantTest(map).testNestedReplay();
@@ -103,11 +115,11 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         new MerchantTest(map).testCounter();
         new MerchantTest(map).testVisit();
         new MerchantTest(map).testFight();
-        new MerchantTest(map).testPortalLock();
-        new MerchantTest(map).testDeathAndEmptyShop();
-        new MerchantTest(map).testFinalRecovery();
-        new MerchantTest(map).testUnfinishedFinal();
-        new MerchantTest(map).testFailedStartException();
+        new MerchantTest(twoShops).testPortalLock();
+        new MerchantTest(twoShops).testDeathAndEmptyShop();
+        new MerchantTest(twoShops).testFinalRecovery();
+        new MerchantTest(twoShops).testUnfinishedFinal();
+        new MerchantTest(twoShops).testFailedStartException();
         new MerchantTest(map).testDropRetryAndOrb();
         new MerchantTest(map).testRunIsolation(map);
         System.out.println("PASS: merchant, " + checks + " checks.");
@@ -117,8 +129,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         DungeonGenerator generator = new DungeonGenerator();
         for (int seed = 0; seed < 10000; seed++) {
             DungeonMap map = generator.generate(layouts, new Random(seed));
-            if (map.getRoom(1, 2).type() == RoomType.ELITE && map.getRoom(1, 3).type() == RoomType.SHOP
-                && map.getRoom(1, 6).type() == RoomType.SHOP) return map;
+            if (map.getRoom(1, 2).type() == RoomType.ELITE && map.getRoom(1, 3).type() == RoomType.SHOP) return map;
         }
         throw new AssertionError("No fixture");
     }
@@ -128,6 +139,10 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
     }
 
     private MerchantTest(DungeonMap map, boolean testForeign) {
+        this(map, testForeign, false);
+    }
+
+    private MerchantTest(DungeonMap map, boolean testForeign, boolean standard) {
         dungeon = new DungeonRuntime(map);
         List<StrategyCard> definitions = new ArrayList<>();
         for (int i = 1; i <= 5; i++) {
@@ -138,19 +153,23 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         definitions.add(card("pair", StrategyCategory.ATTRIBUTE));
         definitions.add(card("challenge", StrategyCategory.CHALLENGE));
         definitions.add(card("weapon", StrategyCategory.WEAPON));
-        cards = new StrategyCatalog(definitions, List.of("u1", "u2", "u3", "u4", "u5"),
+        cards = standard ? StrategyCatalog.standard() : new StrategyCatalog(definitions, List.of("u1", "u2", "u3", "u4", "u5"),
             List.of("m3", "m1", "m4", "m5", "m2"));
         MerchantEncounter encounter = new MerchantEncounter(dungeon, this, 123);
         strategies = new StrategyOfferGenerator(cards, dungeon, () -> {
             if (failWeapon) throw new IllegalStateException("Weapon unavailable");
             return SWORD;
-        }, encounter::canPickUpOrb, new Random(12),
-            (kind, slot) -> slot == 0 ? ElementType.POISON : ElementType.FIRE,
+        }, encounter::canPickUpOrb, new Random(standard ? 98386 : 12),
+            (kind, slot) -> slot == 0 ? ElementType.POISON : secondary ? ElementType.FIRE : null,
             list -> prepare(EffectOwner.B, list), list -> prepare(EffectOwner.C, list), () -> {
                 if (failRefresh) throw new IllegalStateException("refresh");
                 refreshes++;
             });
-        MerchantCatalog items = new MerchantCatalog(cards, List.of(
+        // 仅供测试的商品集合，无正式库存逻辑。
+        MerchantCatalog items = standard ? new MerchantCatalog(cards,
+            List.of("U01", "U05", "U08", "P02", "F02", "E01").stream()
+                .map(id -> new Item(id, 60, Kind.STRATEGY, null, id)).toList())
+            : new MerchantCatalog(cards, List.of(
             new Item("red", 6, Kind.HP, new BigDecimal("2.35"), null),
             new Item("blue", 4, Kind.MANA, new BigDecimal("1.25"), null),
             new Item("common", 5, Kind.STRATEGY, null, "u1"),
@@ -213,6 +232,136 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         check(buy("blue") == SUCCESS && gold == 0 && debits == 2, "Exact payment");
         check(buy("blue") == INSUFFICIENT_GOLD && debits == 2, "Insufficient");
         check(hp.equals(new BigDecimal("2.35")) && mana.equals(new BigDecimal("1.25")), "Potion amount");
+    }
+
+    private void testLimits() {
+        enterShop();
+        gold = 600;
+        check(buy("E01") == UNAVAILABLE && gold == 600, "Missing electric");
+        rejectC = true;
+        check(buy("U01") == UNAVAILABLE && strategies.getAcquiredCount("U01") == 0, "Rejected batch");
+        rejectC = false;
+        failRefresh = true;
+        throwsState(() -> buy("U05"));
+        check(strategies.getAcquiredCount("U05") == 0 && gold == 600, "Refresh failure");
+        failRefresh = false;
+        for (String id : List.of("U01", "U05", "U08")) {
+            int cap = id.equals("U01") ? 3 : id.equals("U05") ? 2 : 1;
+            for (int n = 1; n <= cap; n++) {
+                check(buy(id) == SUCCESS && strategies.getAcquiredCount(id) == n
+                    && strategies.getRemainingCount(id) == cap - n, "Count " + id);
+            }
+            int before = gold;
+            check(buy(id) == UNAVAILABLE && gold == before, "Max paid");
+        }
+        gold = 0;
+        check(buy("U08") == UNAVAILABLE && count() == 0, "Capped item counted as insufficient");
+        check(!strategies.selectStrategyCard(eliteOffer.offerId(), "U08").success(), "Shop then elite");
+        check(strategies.selectStrategyCard(eliteOffer.offerId(), "P02").success()
+            && buy("P02") == UNAVAILABLE && count() == 0, "Elite then shop");
+        check(buy("F02") == INSUFFICIENT_GOLD && strategies.getAcquiredCount("F02") == 0, "Poor");
+    }
+
+    private void testLostEligibility(String id, boolean initialRead) {
+        enterShop();
+        gold = 0;
+        for (int i = 1; i <= 4; i++) {
+            check(buy(id) == INSUFFICIENT_GOLD && count() == i, "Valid failure " + i);
+        }
+        gold = 60;
+        Runnable change = () -> {
+            if (id.equals("U08")) {
+                check(strategies.selectStrategyCard(eliteOffer.offerId(), id).success(), "Elite takes last copy");
+            } else {
+                secondary = false;
+                for (WeaponKind kind : WeaponKind.values()) strategies.onInscriptionsChanged(kind);
+            }
+            gold = 0;
+            failWeapon = true; // A recheck must not request another target.
+        };
+        if (initialRead) onBalance = change;
+        else beforeSpend = change;
+        PurchaseState result = shop.tryBuyMerchantItem(id, "fifth");
+        System.out.println("FIX-19 " + id + (initialRead ? " balance" : " payment") + " result=" + result
+            + " count=" + count() + " remaining=" + strategies.getRemainingCount(id) + " debits=" + debits);
+        check(result == UNAVAILABLE && count() == 4 && debits == 0 && gold == 0, "Invalid fifth failure");
+        check(effects.equals(id.equals("U08") ? List.of("U08") : List.of()), "Unexpected effects");
+        check(initialRead ? savedAction == null : !savedAction.getAsBoolean(), "Stale payment");
+        onBalance = () -> {};
+        beforeSpend = () -> {};
+        failWeapon = false;
+        secondary = true;
+        check(shop.tryBuyMerchantItem(id, "fifth") == UNAVAILABLE && count() == 4, "Replay");
+        check(buy("U01") == PROMPT_PROVOKE_BOSS && count() == 5, "Next valid failure");
+    }
+
+    private void testLimitDuringPayment() {
+        enterShop();
+        gold = 60;
+        beforeSpend = () -> check(strategies.selectStrategyCard(eliteOffer.offerId(), "U08").success(), "Race");
+        check(buy("U08") == UNAVAILABLE && gold == 60 && debits == 0 && effects.equals(List.of("U08"))
+            && strategies.getAcquiredCount("U08") == 1, "Revalidate before applying sale");
+    }
+
+    private String clearElite(int stage, int index) {
+        RoomRef room = new RoomRef(stage, index);
+        check(dungeon.enterRoom(room).success() && dungeon.onRoomCleared(room).success()
+            && dungeon.claimRoomReward(room, () -> true).success(), "Elite " + room);
+        return strategies.registerCurrentEliteReward();
+    }
+
+    private void testStaleFive() {
+        // Route-A 第 1 层 1-3-5-6，第 2 层 1-2-4-6，第 3 层 1-3-5。
+        secondary = false;
+        check(dungeon.onRoomCleared(new RoomRef(1, 1)).success(), "Start");
+        event(1, 3, RoomEventType.SMITH);
+        combat(1, 5);
+        String saved = clearElite(1, 6);
+        check(dungeon.useFinalPortal(FINAL).success(), "Portal 1");
+        secondary = true;
+        for (WeaponKind kind : WeaponKind.values()) strategies.onInscriptionsChanged(kind);
+        check(dungeon.onRoomCleared(new RoomRef(2, 1)).success(), "Stage 2");
+        StrategyOffer first = strategies.drawPentagramFive(saved);
+        check(first.cards().stream().map(StrategyCard::id).toList()
+            .equals(List.of("L01", "F02", "U08", "S03", "P02")), "Expected five");
+        combat(2, 2);
+        StrategyOffer second = strategies.drawPentagramFive(clearElite(2, 4));
+        check(strategies.selectStrategyCard(second.offerId(), "S03").success(), "Sword cap");
+        event(2, 6, RoomEventType.REST);
+        check(dungeon.useFinalPortal(new RoomRef(2, 6)).success(), "Portal 2");
+        check(dungeon.onRoomCleared(new RoomRef(3, 1)).success(), "Stage 3");
+        StrategyOffer third = strategies.drawPentagramFive(clearElite(3, 3));
+        check(third.cards().stream().noneMatch(card -> card.id().equals("S03"))
+            && strategies.selectStrategyCard(third.offerId(), "L01").success(), "Pair cap");
+        RoomRef store = new RoomRef(3, 5);
+        check(dungeon.enterRoom(store).success() && shop.openMerchant(store).success(), "Third shop");
+        gold = 180;
+        check(buy("U08") == SUCCESS && buy("F02") == SUCCESS && strategies.getOfferFailure(saved) == null,
+            "One option left");
+        check(strategies.redrawPentagramFive(first.offerId()) == null
+            && strategies.drawPentagramFive(saved) == first, "Four stale cards cannot trigger redraw");
+        check(buy("P02") == SUCCESS && gold == 0 && strategies.getOfferFailure(saved).contains(first.offerId()),
+            "All choices stale");
+        for (StrategyCard card : first.cards()) {
+            check(!strategies.selectStrategyCard(first.offerId(), card.id()).success(), "Stale " + card.id());
+        }
+        check(strategies.drawPentagramFive(saved) == first && strategies.pendingEliteRewards(dungeon).containsValue(saved),
+            "Do not discard or reroll");
+        failWeapon = true;
+        StrategyOffer replacement = strategies.redrawPentagramFive(first.offerId());
+        check(replacement != null && replacement.guaranteedSynergy() == null && gold == 0
+            && replacement.cards().stream().noneMatch(first.cards()::contains), "Free redraw after caps");
+    }
+
+    private void event(int stage, int number, RoomEventType type) {
+        RoomRef room = new RoomRef(stage, number);
+        check(dungeon.enterRoom(room).success() && dungeon.onRoomEventOpened(room, type).success()
+            && dungeon.onRoomEventCompleted(room, type).success(), "Event " + room);
+    }
+
+    private void combat(int stage, int number) {
+        RoomRef room = new RoomRef(stage, number);
+        check(dungeon.enterRoom(room).success() && dungeon.onRoomCleared(room).success(), "Combat " + room);
     }
 
     private void testStrategies() {
@@ -643,7 +792,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
         });
     }
 
-    @Override public int getGold() { return gold; }
+    @Override public int getGold() { onBalance.run(); return gold; }
 
     @Override public boolean trySpendGold(int amount, BooleanSupplier action) {
         savedAction = action;

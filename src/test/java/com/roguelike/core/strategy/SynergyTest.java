@@ -7,6 +7,7 @@ import com.roguelike.core.dungeon.DungeonRuntime;
 import com.roguelike.core.dungeon.RoomRef;
 import com.roguelike.core.dungeon.StrategyCard;
 import com.roguelike.core.weapon.WeaponKind;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Random;
@@ -24,6 +25,7 @@ final class SynergyTest {
     private final StrategyOfferGenerator generator;
     private final Consumer<WeaponKind> changed;
     private final EnumMap<WeaponKind, ElementType[]> slots = new EnumMap<>(WeaponKind.class);
+    private final List<WeaponKind> slotReads = new ArrayList<>();
     private WeaponKind current = SWORD;
     private WeaponKind lastTarget;
     private int commits;
@@ -42,7 +44,10 @@ final class SynergyTest {
             b.rejectApplication = !accept;
         };
         generator = new StrategyOfferGenerator(catalog, dungeon, () -> current, "boss"::equals, new Random(3),
-            (kind, slot) -> slots.get(kind)[slot], b, new TestStrategyModule(EffectOwner.C), () -> {});
+            (kind, slot) -> {
+                slotReads.add(kind);
+                return slots.get(kind)[slot];
+            }, b, new TestStrategyModule(EffectOwner.C), () -> {});
         changed = generator::onInscriptionsChanged;
     }
 
@@ -56,6 +61,7 @@ final class SynergyTest {
             }
         }
         StrategyCatalog catalog = new StrategyCatalog(cards, normal, merchant);
+        new SynergyTest(map, catalog).testServiceInterface();
         new SynergyTest(map, catalog).testIndependentWeapons(merchant);
         new SynergyTest(map, catalog).testChangedPair();
         new SynergyTest(map, catalog).testSharedUnlock();
@@ -107,6 +113,42 @@ final class SynergyTest {
 
     private boolean select(StrategyOffer offer, int index) {
         return generator.selectStrategyCard(offer.offerId(), offer.cards().get(index).id()).success();
+    }
+
+    private void testServiceInterface() {
+        IStrategyService service = generator;
+        StrategyOffer start = service.openStartingChallengeOffer();
+        check(start != null && start.cards().size() == 5, "Challenge offer");
+        check(service.openStartingChallengeOffer() == start, "Challenge rerolled");
+        Set<String> picks = Set.of(start.cards().get(0).id(), start.cards().get(1).id());
+        check(service.selectStartingChallenges(start.offerId(), picks).success(), "Challenge selection");
+        check(!service.selectStartingChallenges(start.offerId(), picks).success(), "Repeated challenge");
+
+        check(service.getOwnedSynergies().isEmpty() && service.getActiveSynergy(SWORD) == null, "Initial state");
+        check(service.getPendingSynergy(SWORD) == POISON_FIRE, "Initial guarantee");
+        slots.get(SWORD)[1] = ELECTRIC;
+        Consumer<WeaponKind> notify = service::onInscriptionsChanged;
+        // 查询待保底本身会同步，先单独验证通知已读取目标武器。
+        slotReads.clear();
+        notify.accept(SWORD);
+        check(slotReads.contains(SWORD) && !slotReads.contains(BOW), "Notification did not isolate sword");
+        check(service.getPendingSynergy(SWORD) == POISON_ELECTRIC, "Changed guarantee");
+        check(service.getPendingSynergy(BOW) == ELECTRIC_PHYSICAL, "Changed unrelated weapon");
+
+        String id = reward(2);
+        StrategyOffer offer = service.drawPentagramFive(id);
+        check(offer != null && offer.cards().size() == 5 && offer.cards().get(0).synergyType() == POISON_ELECTRIC,
+            "Normal offer");
+        check(generator.drawPentagramFive(id) == offer, "Separate offer cache");
+        String card = offer.cards().get(0).id();
+        check(service.selectStrategyCard(offer.offerId(), card).success(), "Single selection");
+        check(!service.selectStrategyCard(offer.offerId(), card).success(), "Repeated selection");
+        check(service.getOwnedSynergies().equals(Set.of(POISON_ELECTRIC)), "Missing ownership");
+        check(service.getActiveSynergy(SWORD) == POISON_ELECTRIC && service.getPendingSynergy(SWORD) == null,
+            "Activation");
+        check(service.getActiveSynergy(BOW) == null, "Activated other weapon");
+        StrategyOffer orb = generator.onMerchantStrategyOrbPickedUp("boss");
+        check(service.selectStrategyCard(orb.offerId(), orb.cards().get(0).id()).success(), "Orb selection");
     }
 
     private void testIndependentWeapons(List<String> merchant) {
