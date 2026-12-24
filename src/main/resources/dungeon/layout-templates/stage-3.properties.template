@@ -1,0 +1,6 @@
+# Blank stage 3 template. NOT a playable or approved map.
+# Replace ALL placeholders, then save as stage-3.properties in your preset folder.
+# Each stage uses local room IDs 1..6. Entry=1, final room=6 (BOSS).
+# Coordinates are integers; edges are undirected and stay within this file.
+rooms=1:<x1>:<y1>;2:<x2>:<y2>;3:<x3>:<y3>;4:<x4>:<y4>;5:<x5>:<y5>;6:<x6>:<y6>
+edges=<from>:<to>;...
