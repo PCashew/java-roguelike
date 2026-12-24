@@ -989,6 +989,7 @@ public final class MerchantTest implements ShopAndSmithService.GoldAccount,
 
     @Override public void restoreHp(BigDecimal amount) { hp = hp.add(amount); onHeal.run(); }
     @Override public void restoreMana(BigDecimal amount) { mana = mana.add(amount); }
+    @Override public int getUpgradeCount(WeaponKind kind, String id) { throw new AssertionError(); }
     @Override public WeaponPanel getWeaponPanel(WeaponKind kind) { throw new AssertionError(); }
     @Override public UpgradePreview previewUpgrades(WeaponKind kind, List<UpgradeRequest> items) {
         throw new AssertionError();

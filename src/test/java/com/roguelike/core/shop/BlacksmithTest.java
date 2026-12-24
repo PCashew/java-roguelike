@@ -62,6 +62,7 @@ public final class BlacksmithTest {
             if (map.getRoom(1, 2).type() == RoomType.SMITH) break;
         }
         check(map.getRoom(1, 2).type() == RoomType.SMITH, "Missing test smith");
+        StandardSmithTest.run();
         new BlacksmithTest(map).testInteraction();
         new BlacksmithTest(map).testCart();
         new BlacksmithTest(map).testInvalidAndOverflow();
@@ -418,6 +419,11 @@ public final class BlacksmithTest {
         Runnable onPreview = () -> {};
         Runnable onApply = () -> {};
         Runnable afterWrite = () -> {};
+
+        @Override
+        public int getUpgradeCount(WeaponKind kind, String id) {
+            return 0; // Legacy test catalog has no historical purchases.
+        }
 
         @Override
         public WeaponPanel getWeaponPanel(WeaponKind kind) {

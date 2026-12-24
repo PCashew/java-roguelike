@@ -2,6 +2,8 @@ package com.roguelike.core.shop;
 
 import com.roguelike.core.common.ActionResult;
 import com.roguelike.core.common.RoomType;
+import com.roguelike.core.common.ElementType;
+import com.roguelike.core.strategy.InscriptionSelection;
 import com.roguelike.core.dungeon.DungeonRuntime;
 import com.roguelike.core.dungeon.RoomEventType;
 import com.roguelike.core.dungeon.RoomRef;
@@ -27,6 +29,8 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     }
 
     public interface WeaponUpgrades {
+        int getUpgradeCount(WeaponKind kind, String optionId);
+
         WeaponPanel getWeaponPanel(WeaponKind kind);
 
         /** C 只读校验整单并提供四维预览。 */
@@ -42,6 +46,10 @@ public final class ShopAndSmithService implements IShopAndSmithService {
         void restoreMana(BigDecimal amount);
     }
 
+    private static final int REFORGE_COST = 20;
+    private final InscriptionSelection.Slots slots;
+    private final StrategyOfferGenerator strategies;
+    private ReforgePreview quote;
     private final MerchantService merchant;
     private final DungeonRuntime dungeon;
     private final UpgradeCatalog catalog;
@@ -66,6 +74,19 @@ public final class ShopAndSmithService implements IShopAndSmithService {
                                WeaponUpgrades weapons, Runnable rebuildBakedStats, MerchantCatalog items,
                                MerchantResources resources, StrategyOfferGenerator strategies,
                                MerchantEncounter encounter) {
+        this(dungeon, catalog, gold, weapons, rebuildBakedStats, items, resources, strategies, encounter, null);
+    }
+
+    public ShopAndSmithService(DungeonRuntime dungeon, UpgradeCatalog catalog, GoldAccount gold,
+                               WeaponUpgrades weapons, Runnable rebuildBakedStats, MerchantCatalog items,
+                               MerchantResources resources, StrategyOfferGenerator strategies,
+                               MerchantEncounter encounter, InscriptionSelection.Slots slots) {
+        if (slots != null) {
+            strategies.requireSameRun(dungeon);
+            if (!strategies.inscriptions().usesSlots(slots)) throw new IllegalArgumentException("Different slots");
+        }
+        this.slots = slots;
+        this.strategies = strategies;
         merchant = items == null ? null : new MerchantService(dungeon, gold, items, resources, strategies, encounter);
         this.dungeon = Objects.requireNonNull(dungeon);
         this.catalog = Objects.requireNonNull(catalog);
@@ -107,6 +128,7 @@ public final class ShopAndSmithService implements IShopAndSmithService {
                 room = here;
                 visitAtOpen = visit;
                 completedAtOpen = dungeon.getState(here).eventCompleted();
+                quote = null;
                 target = targetWeapon;
                 cart = List.of();
             }
@@ -182,10 +204,16 @@ public final class ShopAndSmithService implements IShopAndSmithService {
         busy = true;
         try {
             if (!proposed.isEmpty()) {
-                UpgradePreview preview = preview(proposed);
-                if (!preview.valid()) return failure(preview.reason());
+                // 减购可以分步修复超限订单。恢复限额后仍须通过 C 的整单校验。
+                if (withinLimits(proposed)) {
+                    UpgradePreview preview = previewByWeapon(proposed);
+                    if (!preview.valid()) return failure(preview.reason());
+                } else if (add) {
+                    return failure("强化次数超限");
+                }
             }
             if (!active()) return failure("Blacksmith interaction ended");
+            quote = null;
             cart = proposed;
             return success();
         } finally {
@@ -193,7 +221,49 @@ public final class ShopAndSmithService implements IShopAndSmithService {
         }
     }
 
+    @Override
+    public List<UpgradeCatalog.Entry> getUpgradeOptions() {
+        if (!available()) return List.of();
+        busy = true;
+        try {
+            List<UpgradeCatalog.Entry> entries = new ArrayList<>();
+            for (var option : catalog.optionsFor(target)) {
+                int owned = weapons.getUpgradeCount(target, option.optionId());
+                int selected = 0;
+                for (var line : cart) {
+                    if (line.optionId().equals(option.optionId())) selected = line.quantity();
+                }
+                int left = owned < 0 || owned >= option.limit() ? 0 : Math.max(0, option.limit() - owned - selected);
+                String reason = "";
+                if (owned < 0 || owned > option.limit()) reason = "强化次数异常";
+                else if (owned == option.limit()) reason = option.limit() == 1 ? "已改装" : "已满级";
+                else if (left == 0) reason = "购物车已达上限";
+                entries.add(new UpgradeCatalog.Entry(option, owned, selected, left, reason));
+            }
+            return active() ? List.copyOf(entries) : List.of();
+        } finally {
+            busy = false;
+        }
+    }
+
+    private boolean withinLimits(List<UpgradeRequest> requests) {
+        var seen = new java.util.HashSet<String>();
+        for (var request : requests) {
+            String id = request.optionId();
+            var option = catalog.find(id);
+            if (!seen.add(id) || option == null || !option.supports(target) || request.quantity() <= 0) return false;
+            int count = weapons.getUpgradeCount(target, id);
+            if (count < 0 || request.quantity() > option.limit() - count) return false;
+        }
+        return true;
+    }
+
     private UpgradePreview preview(List<UpgradeRequest> requests) {
+        if (!withinLimits(requests)) return new UpgradePreview(false, "强化次数超限", null, null);
+        return previewByWeapon(requests);
+    }
+
+    private UpgradePreview previewByWeapon(List<UpgradeRequest> requests) {
         UpgradePreview result = weapons.previewUpgrades(target, requests);
         if (result == null || (result.valid() && (result.before() == null || result.after() == null))) {
             return new UpgradePreview(false, "Incomplete weapon preview", null, null);
@@ -241,40 +311,104 @@ public final class ShopAndSmithService implements IShopAndSmithService {
             if (!result.valid()) return failure(result.reason());
             if (!active()) return failure("Blacksmith room changed");
 
-            Payment payment = new Payment(order);
-            boolean paid;
-            try {
-                paid = gold.trySpendGold(total, payment);
-            } finally {
-                payment.closed = true;
-            }
-            if (paid != payment.applied || (outcomeUnknown && !paid)) {
-                outcomeUnknown = true;
-                throw new IllegalStateException("Inconsistent payment and weapon result; stop this transaction");
-            }
-            if (!paid) return failure("Payment or upgrade rejected");
-
-            // 到此 A、C 已经成功。先消费本单，再刷新，绝不把刷新失败变成可重试的订单。
-            cart = List.of();
-            outcomeUnknown = false;
-            try {
-                rebuildBakedStats.run();
-            } catch (RuntimeException failure) {
-                throw new IllegalStateException("Order committed; stat refresh failed", failure);
-            }
-            return success();
+            return pay(total, new Payment(order, null));
         } finally {
             busy = false;
         }
     }
 
+    @Override
+    public ReforgePreview previewReforge(int slot, ElementType replacement) {
+        if (!available() || slots == null) return null;
+        busy = true;
+        try {
+            quote = null;
+            var preview = calculateReforge(slot, replacement);
+            if (!active()) return null;
+            quote = preview;
+            return preview;
+        } finally {
+            busy = false;
+        }
+    }
+
+    private ReforgePreview calculateReforge(int slot, ElementType replacement) {
+        var flow = strategies.inscriptions();
+        int balance = gold.getGold();
+        var primary = slots.getInscription(target, 0);
+        var secondary = slots.getInscription(target, 1);
+        var owned = strategies.getOwnedSynergies();
+        var before = ReforgePreview.Pair.of(primary, secondary, owned);
+        boolean unlocked = room.stage() >= 2 && flow.completedSlots() == 4;
+        var choices = before.alternatives(slot, unlocked);
+        boolean legal = replacement != null && choices.contains(replacement);
+        var after = !legal ? before : ReforgePreview.Pair.of(slot == 0 ? replacement : primary,
+            slot == 1 ? replacement : secondary, owned);
+        String reason = "";
+        if (!cart.isEmpty()) reason = "请先结算或清空购物车";
+        else if (!flow.readyForBattle() || choices.isEmpty()) reason = "槽位未解锁或为空";
+        else if (!legal) reason = "请选择不同的新属性";
+        else if (balance < REFORGE_COST) reason = "金币不足";
+        return new ReforgePreview(target, slot, replacement, before, after, choices, REFORGE_COST, balance, reason);
+    }
+
+    private boolean stillValid(ReforgePreview preview) {
+        if (!active() || target != preview.target() || !cart.isEmpty()) return false;
+        var current = calculateReforge(preview.slot(), preview.replacement());
+        return active() && current.canCommit() && current.before().equals(preview.before())
+            && current.after().equals(preview.after());
+    }
+
+    @Override
+    public ActionResult confirmReforge(ReforgePreview preview) {
+        if (!available() || preview == null || preview != quote || !preview.canCommit()) {
+            return failure("请重新预览重铸");
+        }
+        return dungeon.duringSmithCommit(() -> {
+            busy = true;
+            quote = null;
+            try {
+                if (!stillValid(preview)) return failure("重铸条件已变化，请重新预览");
+                return pay(REFORGE_COST, new Payment(List.of(), preview));
+            } finally {
+                busy = false;
+            }
+        });
+    }
+
+    private ActionResult pay(int total, Payment payment) {
+        boolean paid;
+        try {
+            paid = gold.trySpendGold(total, payment);
+        } finally {
+            payment.closed = true;
+        }
+        if (paid != payment.applied || (outcomeUnknown && !paid)) {
+            outcomeUnknown = true;
+            throw new IllegalStateException("Inconsistent payment and weapon result; stop this transaction");
+        }
+        if (!paid) return failure("Payment or upgrade rejected");
+
+        // 到此 A、C 已经成功。先消费本单，再刷新，绝不把刷新失败变成可重试的订单。
+        cart = List.of();
+        outcomeUnknown = false;
+        try {
+            rebuildBakedStats.run();
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("Order committed; stat refresh failed", failure);
+        }
+        return success();
+    }
+
     /** 仅供本次同步扣费使用，重复及延迟回调不再执行 C。 */
     private final class Payment implements BooleanSupplier {
         private final List<UpgradeRequest> order;
+        private final ReforgePreview reforge;
         private boolean closed;
         private boolean applied;
 
-        Payment(List<UpgradeRequest> order) {
+        Payment(List<UpgradeRequest> order, ReforgePreview reforge) {
+            this.reforge = reforge;
             this.order = order;
         }
 
@@ -282,10 +416,15 @@ public final class ShopAndSmithService implements IShopAndSmithService {
         public boolean getAsBoolean() {
             if (closed) return false;
             closed = true;
-            if (!active()) return false;
+            if (reforge != null) {
+                if (!stillValid(reforge)) return false;
+            } else if (!active() || !withinLimits(order) || !active()) {
+                return false;
+            }
             // C 抛异常或 C 成功后 A 抛异常时无法推断真实状态，禁止自动重试。
             outcomeUnknown = true;
-            applied = weapons.applyUpgrades(target, order);
+            applied = reforge == null ? weapons.applyUpgrades(target, order)
+                : slots.equipInscription(target, reforge.slot(), reforge.replacement());
             outcomeUnknown = applied;
             return applied;
         }

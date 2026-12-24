@@ -18,6 +18,7 @@
 | B | rebuildBakedStats() | void | 策略提交与强化成功刷新。策略回滚覆盖面板；强化已扣费后刷新失败不可重付 | 待填写 |
 | C，A 协调切换 | getCurrentWeapon()，D 接 Supplier<WeaponKind> | WeaponKind | 候选生成时固定目标 | 待填写 |
 | C | getInscription(WeaponKind, int)，D 接 BiFunction<WeaponKind,Integer,ElementType> | ElementType 或 null | 槽位 0、1。修改成功调用 Consumer<WeaponKind> 对接 D.onInscriptionsChanged | 待填写 |
+| C | WeaponUpgrades.getUpgradeCount(WeaponKind, String) | int | 按武器、商品查询真实次数，含专精 | 待真实联调 |
 | C | WeaponUpgrades.getWeaponPanel(WeaponKind) | WeaponPanel | 只读真实面板 | 单位待确认 |
 | C | previewUpgrades(WeaponKind,List<UpgradeRequest>) | UpgradePreview | 只读整单校验，给出前后四维 | 待填写 |
 | C | applyUpgrades(WeaponKind,List<UpgradeRequest>) | boolean | 扣费回调中整单成功或完全不变 | 待填写 |

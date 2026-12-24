@@ -68,6 +68,10 @@ public final class InscriptionSelection {
         return !submitting && phase() == Phase.READY;
     }
 
+    public boolean usesSlots(Slots source) {
+        return slots == source;
+    }
+
     public int completedSlots() {
         return completedSlots;
     }
