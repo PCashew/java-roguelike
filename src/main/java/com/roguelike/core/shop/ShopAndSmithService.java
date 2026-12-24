@@ -318,6 +318,11 @@ public final class ShopAndSmithService implements IShopAndSmithService {
     }
 
     @Override
+    public void cancelReforge() {
+        if (!busy) quote = null;
+    }
+
+    @Override
     public ReforgePreview previewReforge(int slot, ElementType replacement) {
         if (!available() || slots == null) return null;
         busy = true;

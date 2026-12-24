@@ -11,6 +11,7 @@ import java.util.List;
 /** 每局共享的铁匠与行商入口。 */
 public interface IShopAndSmithService {
     ReforgePreview previewReforge(int slot, ElementType replacement);
+    void cancelReforge();
     ActionResult confirmReforge(ReforgePreview preview);
     List<UpgradeCatalog.Entry> getUpgradeOptions();
     ActionResult openBlacksmith(WeaponKind targetWeapon);

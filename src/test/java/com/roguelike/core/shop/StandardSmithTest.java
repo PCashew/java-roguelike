@@ -187,6 +187,10 @@ final class StandardSmithTest implements ShopAndSmithService.GoldAccount, ShopAn
         gold = 19;
         check(!shop.previewReforge(0, FIRE).canCommit());
         gold = 20;
+        var cancelled = shop.previewReforge(0, FIRE);
+        check(cancelled.canCommit());
+        shop.cancelReforge();
+        check(!shop.confirmReforge(cancelled).success() && writes == initial && gold == 20);
         var superseded = shop.previewReforge(0, FIRE);
         var balanceChanged = shop.previewReforge(0, FIRE);
         check(!shop.confirmReforge(superseded).success());

@@ -1,0 +1,41 @@
+.expedition {
+    -fx-background-color: linear-gradient(to bottom right, #101c30, #101622 75%);
+    -fx-padding: 24;
+    -fx-font-family: "Microsoft YaHei UI";
+    -fx-font-size: 15px;
+}
+.scroll-pane, .scroll-pane > .viewport { -fx-background-color: transparent; -fx-padding: 0; }
+.scroll-bar { -fx-background-color: #131e30; }
+.scroll-bar .thumb { -fx-background-color:#486077; }
+.label { -fx-text-fill: #eef2fa; }
+.gold, .brand { -fx-text-fill: #f4cd81; -fx-font-weight: bold; }
+.brand { -fx-font-size: 22px; }
+.heading { -fx-font-weight: bold; -fx-font-size: 17px; }
+.muted { -fx-text-fill:#b2c4d8; -fx-font-size:14px; }
+.red { -fx-text-fill:#ffa390; }
+.blue { -fx-text-fill:#81ceff; }
+.title { -fx-font-size:30px; -fx-font-weight:bold; }
+.hero, .glyph { -fx-font-family:"Segoe UI Symbol"; -fx-font-size:90px; -fx-text-fill:#f3cd83; }
+.glyph { -fx-font-family:"Microsoft YaHei UI"; -fx-font-size:48px; }
+.tile {
+    -fx-background-color: linear-gradient(to bottom right, #1e3046, #192638);
+    -fx-border-color:#354b62;
+    -fx-background-radius:12;
+    -fx-border-radius:12;
+    -fx-padding:12 16;
+}
+.button {
+    -fx-background-color:#314760;
+    -fx-background-radius:7;
+    -fx-text-fill:#eff5ff;
+    -fx-padding:8 14;
+    -fx-cursor:hand;
+}
+.button:hover, .button:focused { -fx-background-color:#455c79; }
+.button:disabled { -fx-opacity:0.52; }
+.primary, .visited { -fx-background-color:#79deca; -fx-text-fill:#102933; -fx-font-weight:bold; }
+.primary:hover, .visited:hover, .primary:focused { -fx-background-color:#a7f2dc; }
+.unknown, .visited, .current { -fx-padding:4; -fx-font-size:14px; }
+.current { -fx-background-color:#f4cd81; -fx-text-fill:#171e30; }
+.edge { -fx-stroke:#7796ac; -fx-stroke-width:3; }
+.note { -fx-padding:12 0 0 0; -fx-text-fill:#f4cd81; }

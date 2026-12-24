@@ -282,10 +282,16 @@ public final class StrategyOfferGenerator implements IStrategyService {
         return inscriptions != null && dungeon.getCurrentRoomRef().stage() == 2 && !inscriptions.readyForBattle();
     }
 
+    /** 界面只读提示，提交时仍由原选择流程重新校验。 */
+    public boolean canChooseCard(StrategyOffer offer, StrategyCard card) {
+        return offers.get(offer.rewardId()) == offer && offer.status() == OfferStatus.OFFERED
+            && offer.cards().contains(card) && eligible(card) && (card.synergyType() == null
+                || card.synergyType() == synergies.readPair(offer.targetWeapon()));
+    }
+
     private boolean hasChoice(StrategyOffer offer) {
         for (StrategyCard card : offer.cards()) {
-            if (eligible(card) && (card.synergyType() == null
-                || card.synergyType() == synergies.readPair(offer.targetWeapon()))) return true;
+            if (canChooseCard(offer, card)) return true;
         }
         return false;
     }
