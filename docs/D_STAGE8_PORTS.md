@@ -35,3 +35,8 @@ A 每局重建所有本局实例和回调，不调用 resetForNewRun()。开战�
 2. A 的地图通知走 IDungeonService，商店事件走 IShopAndSmithService。严重结算异常停本局，保留 runtime.rewardFailure()，不自动补发。D 不负责退款、真实金币或停止外部引擎。
 3. B 与团队核对 common.ElementType、common.SynergyType 及 resolve；C 核对 weapon.WeaponKind、WeaponPanel、UpgradeRequest、UpgradePreview。当前六项均在 src/d-contracts/java。正式同名类型到位后单一来源编译，逐项核对包名、枚举、签名和空槽语义，避免重复定义。common.ActionResult 和 RoomType 已在正式目录。
 4. 联调分别验证同局归属、策略失败回滚、扣费失败、掉落重试和商店/篝火回蓝。测试替身通过不能替代真实模块验收。
+
+## 8.6 休息房
+
+每局同一 DungeonRuntime 只绑定一个 RestRoomService。详见 [休息房调用与异常边界](D_STAGE8_REST_86.md)。
+A 在首次实际进入每个 REST 时协调 C.restoreFullMana()，以本局 RoomRef 去重。A 提供 addGold(int) 和真实资源适配器，C 复用同一 Slots，B 提供 rebuildBakedStats()。D 无新增回蓝调用。

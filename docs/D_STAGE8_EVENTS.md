@@ -9,7 +9,7 @@
 | SMITH ×2 | SMITH | WeaponKind、List<UpgradeRequest> | 允许零消费结束 | 见强化表 | D/C |
 | SHOP ×2 | SHOP | MerchantStatus、int insufficientGoldCount | 有效金币不足连续 5 次触发确认 | 见行商表 | D/A |
 | 商店已关闭 | EMPTY_SHOP | boolean shopsClosed | 成功挑衅后本局后续商店关闭，空店交互可完成第六房 | 提示文案待确认；空店回蓝适用性待确认 | D/A/C |
-| REST ×2 | REST | RoomRef、RoomEventType | 进入篝火回满法力，打开不结算 | 其他选项、恢复生命与否、完成条件待确认 | 团队、D/C |
+| REST ×2 | REST | RoomRef、RoomEventType | A 按房间首次进入调用 C 回满法力，独立于奖励 | 休整 40% 最大生命、搜寻 30 金币、冥想免费重铸三选一 | A/C/D |
 | BOSS ×1 | onRoomCleared | boolean actCompleted | 第三小层第六房清场结束本大层 | 额外奖励及数值待确认 | A/D |
 | 前两层第六房 | useFinalPortal | boolean portalOpen | 房间完成允许传送，行商战暂停，实际清场且掉落生成后恢复 | 无额外探索要求 | D/A |
 | 行商战 | onMerchantBossDefeated | String encounterId、PlayerResourceSnapshot | 以死亡瞬间 hp、maxHp、mana、maxMana 四个 BigDecimal 计算一次 | 实际资源精度及拾取溢出处理待确认 | A/C/D |

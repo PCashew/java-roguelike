@@ -19,13 +19,13 @@ public record ReforgePreview(WeaponKind target, int slot, ElementType replacemen
     }
 
     public record Pair(ElementType primary, ElementType secondary, SynergyType active, SynergyType pending) {
-        static Pair of(ElementType first, ElementType second, Set<SynergyType> owned) {
+        public static Pair of(ElementType first, ElementType second, Set<SynergyType> owned) {
             SynergyType pair = SynergyType.resolve(first, second);
             boolean acquired = pair != null && owned.contains(pair);
             return new Pair(first, second, acquired ? pair : null, acquired ? null : pair);
         }
 
-        Set<ElementType> alternatives(int slot, boolean secondaryUnlocked) {
+        public Set<ElementType> alternatives(int slot, boolean secondaryUnlocked) {
             if (primary == null || (slot != 0 && slot != 1)
                 || (slot == 1 && (!secondaryUnlocked || secondary == null))) return Set.of();
             var choices = EnumSet.allOf(ElementType.class);

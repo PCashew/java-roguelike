@@ -18,6 +18,23 @@ public final class DungeonRuntime {
     private boolean grantingReward;
     private Throwable rewardFailure;
     private boolean smithCommitting;
+    private BooleanSupplier restFinishing;
+
+    void bindRest(BooleanSupplier finishing) {
+        if (restFinishing != null) throw new IllegalStateException("Rest service already connected");
+        restFinishing = Objects.requireNonNull(finishing);
+    }
+
+    // 真实奖励已写入，即使后续面板刷新或事件完成失败，也不能再次发放。
+    void recordRestReward(RoomRef room) {
+        RoomState state = getState(room);
+        if (state.eventType() != RoomEventType.REST || !state.eventOpened() || state.rewardGranted()) {
+            throw new IllegalStateException("Invalid rest settlement");
+        }
+        states.put(room, new RoomState(state.visited(), state.completed(), true,
+            true, state.eventCompleted(), RoomEventType.REST));
+    }
+
 
     /** 正常时为 null，严重结算异常时保留原异常供 A 核对。 */
     public Throwable rewardFailure() {
@@ -163,6 +180,10 @@ public final class DungeonRuntime {
         }
         if (getCurrentRoom().type() == RoomType.SHOP && merchantFinishing != null
             && !merchantFinishing.getAsBoolean()) return failure("Finish through merchant service");
+        if (eventType == RoomEventType.REST && restFinishing != null
+            && (!getState(room).rewardGranted() || !restFinishing.getAsBoolean())) {
+            return failure("Finish through rest service");
+        }
         if (eventType == RoomEventType.SMITH && smithCommitting) return failure("Upgrade in progress");
         return completeEvent(room, eventType);
     }
