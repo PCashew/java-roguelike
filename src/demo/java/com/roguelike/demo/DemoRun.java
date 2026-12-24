@@ -29,22 +29,16 @@ final class DemoRun implements Expedition.Host, ShopAndSmithService.GoldAccount,
     private StrategyOffer orb;
 
     DemoRun(long seed) {
-        map = new DungeonService("route-a", seed);
-        map.initAct(1);
-        var run = map.runtime();
-        var catalog = StrategyCatalog.standard();
-        var encounter = new MerchantEncounter(run, this);
         StrategyBatchPreparer mock = selections -> new StrategyPreparation(true, "", new PreparedStrategyBatch() {
             public ActionResult apply() { return new ActionResult(true, ""); }
             public void rollback() { /* 演示不写入 B/C 效果 */ }
         });
-        Runnable panel = () -> { /* 面板按需读取 */ };
-        cards = new StrategyOfferGenerator(catalog, run, this::weapon, encounter::canPickUpOrb,
-            new Random(seed), this, mock, mock, panel);
-        map.bindRewards(amount -> gold += amount, cards);
-        shop = new ShopAndSmithService(run, UpgradeCatalog.standard(), this, this, panel,
-            MerchantCatalog.standard(catalog, new Random(seed + 1)), this, cards, encounter, this);
-        rest = new RestRoomService(run, this, amount -> gold += amount, this, cards, panel);
+        var services = new RunServices(1, seed, this, amount -> gold += amount, this, this,
+            this::weapon, this, this, mock, mock, (kind, active) -> {}, () -> {});
+        map = services.map;
+        cards = services.cards;
+        shop = services.shop;
+        rest = services.rest;
     }
 
     public String label() { return "独立演示   /   战斗、资源及武器为模拟，策略效果未接入"; }
